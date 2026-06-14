@@ -1,0 +1,233 @@
+param(
+    [ValidateSet('Release', 'Debug')]
+    [string]$Configuration = 'Release',
+
+    [ValidateSet('x64', 'Win32')]
+    [string]$Platform = 'x64',
+
+    [string]$WorkspaceRoot = '',
+
+    [string]$SharedDepsRoot = '',
+
+    [switch]$VerboseMSBuild
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+function Resolve-PathValue {
+    param(
+        [Parameter(Mandatory = $true)][string]$PathValue,
+        [Parameter(Mandatory = $true)][string]$BasePath
+    )
+
+    if ([System.IO.Path]::IsPathRooted($PathValue)) {
+        return [System.IO.Path]::GetFullPath($PathValue)
+    }
+    return [System.IO.Path]::GetFullPath((Join-Path -Path $BasePath -ChildPath $PathValue))
+}
+
+function Ensure-Directory {
+    param([Parameter(Mandatory = $true)][string]$PathValue)
+    if (-not (Test-Path -LiteralPath $PathValue -PathType Container)) {
+        New-Item -ItemType Directory -Path $PathValue -Force | Out-Null
+    }
+}
+
+function Resolve-MSBuild {
+    if ($env:MSBUILD_EXE -and (Test-Path -LiteralPath $env:MSBUILD_EXE -PathType Leaf)) {
+        return (Resolve-Path -LiteralPath $env:MSBUILD_EXE).Path
+    }
+
+    $vswhereCandidates = @(
+        "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe",
+        "$env:ProgramFiles\Microsoft Visual Studio\Installer\vswhere.exe"
+    )
+    foreach ($vswhere in $vswhereCandidates) {
+        if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) {
+            continue
+        }
+        $candidate = & $vswhere -latest -products '*' -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+        if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+            return $candidate
+        }
+    }
+
+    $pathCandidate = Get-Command MSBuild.exe -ErrorAction SilentlyContinue
+    if ($pathCandidate -and (Test-Path -LiteralPath $pathCandidate.Source -PathType Leaf)) {
+        return $pathCandidate.Source
+    }
+
+    throw 'MSBuild not found. Install Visual Studio Build Tools, add MSBuild.exe to PATH, or set MSBUILD_EXE.'
+}
+
+function Normalize-ProcessPathEnvironment {
+    $envMap = [System.Environment]::GetEnvironmentVariables()
+    $pathValue = $envMap['Path']
+    if ([string]::IsNullOrEmpty($pathValue)) {
+        $pathValue = $envMap['PATH']
+    }
+    if (-not [string]::IsNullOrEmpty($pathValue)) {
+        [System.Environment]::SetEnvironmentVariable('PATH', $null, 'Process')
+        [System.Environment]::SetEnvironmentVariable('Path', $pathValue, 'Process')
+    }
+}
+
+function Copy-LegacyRuntimeAliases {
+    param(
+        [Parameter(Mandatory = $true)][string]$RuntimeSourceRoot,
+        [Parameter(Mandatory = $true)][string]$OutputDirectory,
+        [Parameter(Mandatory = $true)][string]$LibArch,
+        [Parameter(Mandatory = $true)][string]$LibSuffix
+    )
+
+    if (-not (Test-Path -LiteralPath $RuntimeSourceRoot -PathType Container)) {
+        return
+    }
+
+    $runtimeAliases = @(
+        @{ Source = 'liblapack.dll'; Target = "lapack_$LibArch`_$LibSuffix.dll" },
+        @{ Source = 'libblas.dll'; Target = "blas_$LibArch`_$LibSuffix.dll" }
+    )
+    foreach ($alias in $runtimeAliases) {
+        $sourceDll = Join-Path $RuntimeSourceRoot $alias.Source
+        $targetDll = Join-Path $OutputDirectory $alias.Target
+        if (Test-Path -LiteralPath $sourceDll -PathType Leaf) {
+            Copy-Item -LiteralPath $sourceDll -Destination $targetDll -Force
+        }
+    }
+}
+
+function Copy-ThirdPartyRuntimeDlls {
+    param(
+        [Parameter(Mandatory = $true)][string]$SharedDepsRoot,
+        [Parameter(Mandatory = $true)][string]$OutputDirectory
+    )
+
+    $thirdPartyRoot = Join-Path $SharedDepsRoot 'bin\third_party_runtime'
+    $legacyRuntimeRoot = Join-Path $SharedDepsRoot 'bin\legacy_support_runtime'
+    $runtimeDlls = @(
+        @{ Root = $thirdPartyRoot; Name = 'mkl_rt.2.dll' },
+        @{ Root = $thirdPartyRoot; Name = 'mkl_core.2.dll' },
+        @{ Root = $thirdPartyRoot; Name = 'mkl_intel_thread.2.dll' },
+        @{ Root = $thirdPartyRoot; Name = 'mkl_def.2.dll' },
+        @{ Root = $thirdPartyRoot; Name = 'mkl_avx2.2.dll' },
+        @{ Root = $thirdPartyRoot; Name = 'mkl_avx512.2.dll' },
+        @{ Root = $thirdPartyRoot; Name = 'mkl_mc3.2.dll' },
+        @{ Root = $legacyRuntimeRoot; Name = 'libiomp5md.dll' }
+    )
+    foreach ($dll in $runtimeDlls) {
+        $sourceDll = Join-Path $dll.Root $dll.Name
+        if (Test-Path -LiteralPath $sourceDll -PathType Leaf) {
+            Copy-Item -LiteralPath $sourceDll -Destination (Join-Path $OutputDirectory $dll.Name) -Force
+        }
+    }
+}
+
+$repoRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+$workspaceHome = [System.IO.Path]::GetFullPath((Join-Path $repoRoot '..'))
+
+if ([string]::IsNullOrWhiteSpace($SharedDepsRoot)) {
+    if (-not [string]::IsNullOrWhiteSpace($env:FLIGHTENV_SHARED_DEPS_ROOT)) {
+        $SharedDepsRoot = $env:FLIGHTENV_SHARED_DEPS_ROOT
+    }
+    else {
+        $SharedDepsRoot = Join-Path $workspaceHome '_deps'
+    }
+}
+$SharedDepsRoot = Resolve-PathValue -PathValue $SharedDepsRoot -BasePath $workspaceHome
+
+if ([string]::IsNullOrWhiteSpace($WorkspaceRoot)) {
+    if (-not [string]::IsNullOrWhiteSpace($env:FLIGHTENV_DEPS_WORKSPACE_ROOT)) {
+        $WorkspaceRoot = $env:FLIGHTENV_DEPS_WORKSPACE_ROOT
+    }
+    elseif (-not [string]::IsNullOrWhiteSpace($env:FLIGHTENV_WORKSPACE_ROOT)) {
+        $WorkspaceRoot = $env:FLIGHTENV_WORKSPACE_ROOT
+    }
+    else {
+        $WorkspaceRoot = Join-Path $SharedDepsRoot 'workspace'
+    }
+}
+$WorkspaceRoot = Resolve-PathValue -PathValue $WorkspaceRoot -BasePath $workspaceHome
+
+$legacyLibArch = if ($Platform -eq 'x64') { 'win64' } else { 'win32' }
+$legacyLibSuffix = if ($Configuration -eq 'Debug') { 'MTd' } else { 'MT' }
+
+$requiredDeps = @(
+    (Join-Path $SharedDepsRoot 'include\nlohmann\json.hpp'),
+    (Join-Path $SharedDepsRoot ("lib\legacy_blas_lapack\blas_{0}_{1}.lib" -f $legacyLibArch, $legacyLibSuffix)),
+    (Join-Path $SharedDepsRoot ("lib\legacy_blas_lapack\lapack_{0}_{1}.lib" -f $legacyLibArch, $legacyLibSuffix))
+)
+foreach ($path in $requiredDeps) {
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        throw "Missing reentry operator dependency: $path"
+    }
+}
+
+Ensure-Directory -PathValue $WorkspaceRoot
+$projects = @(
+    @{
+        Name = 'ReentryBallisticAdapters'
+        Path = Join-Path $repoRoot 'ReentryBallisticAdapters\ReentryBallisticAdapters.vcxproj'
+        Output = Join-Path $WorkspaceRoot ("{0}\{1}\ReentryBallisticAdapters.exe" -f $Platform, $Configuration)
+    },
+    @{
+        Name = 'ReentryBallisticOperators'
+        Path = Join-Path $repoRoot 'ReentryBallisticAdapters\ReentryBallisticOperators.vcxproj'
+        Output = Join-Path $WorkspaceRoot ("{0}\{1}\ReentryBallisticOperators.dll" -f $Platform, $Configuration)
+    },
+    @{
+        Name = 'ReentryFieldOperators'
+        Path = Join-Path $repoRoot 'ReentryFieldOperators\ReentryFieldOperators.vcxproj'
+        Output = Join-Path $WorkspaceRoot ("{0}\{1}\ReentryFieldOperators.dll" -f $Platform, $Configuration)
+    }
+)
+foreach ($project in $projects) {
+    if (-not (Test-Path -LiteralPath $project.Path -PathType Leaf)) {
+        throw "Reentry operator VS project not found: $($project.Path)"
+    }
+}
+
+$msbuild = Resolve-MSBuild
+$verbosity = if ($VerboseMSBuild) { 'normal' } else { 'minimal' }
+
+Write-Host 'FlightEnvReentryOperators build'
+Write-Host "  repo        = $repoRoot"
+Write-Host "  config      = $Configuration"
+Write-Host "  platform    = $Platform"
+Write-Host "  workspace   = $WorkspaceRoot"
+Write-Host "  shared deps = $SharedDepsRoot"
+Write-Host "  MSBuild     = $msbuild"
+
+Normalize-ProcessPathEnvironment
+
+foreach ($project in $projects) {
+    & $msbuild $project.Path `
+        /m `
+        "/p:Configuration=$Configuration" `
+        "/p:Platform=$Platform" `
+        "/p:FlightEnvDepsWorkspaceRoot=$WorkspaceRoot" `
+        "/p:FlightEnvSharedDepsRoot=$SharedDepsRoot" `
+        "/v:$verbosity"
+
+    if ($LASTEXITCODE -ne 0) {
+        throw "Build failed: $($project.Name)"
+    }
+}
+
+$outputDirectory = Join-Path $WorkspaceRoot ("{0}\{1}" -f $Platform, $Configuration)
+Copy-LegacyRuntimeAliases `
+    -RuntimeSourceRoot (Join-Path $SharedDepsRoot 'bin\legacy_support_runtime') `
+    -OutputDirectory $outputDirectory `
+    -LibArch $legacyLibArch `
+    -LibSuffix $legacyLibSuffix
+Copy-ThirdPartyRuntimeDlls `
+    -SharedDepsRoot $SharedDepsRoot `
+    -OutputDirectory $outputDirectory
+
+foreach ($project in $projects) {
+    if (-not (Test-Path -LiteralPath $project.Output -PathType Leaf)) {
+        throw "Expected reentry operator output was not produced: $($project.Output)"
+    }
+    Write-Host "Built reentry operator: $($project.Output)"
+}
