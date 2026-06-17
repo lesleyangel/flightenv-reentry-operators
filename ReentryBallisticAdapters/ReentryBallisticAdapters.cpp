@@ -1,5 +1,6 @@
 #include "FlightEnvTrajectory/TrajectoryPredictor.h"
 #include "FlightEnvTrajectory/TrajectorySession.h"
+#include "ReentryBallisticTransitionAlgorithm.hpp"
 
 #ifdef FLIGHTENV_BALLISTIC_ADAPTER_DLL
 #include "FlightEnvPlatform/Adapter/AdapterAbi.hpp"
@@ -31,6 +32,7 @@
 namespace fs = std::filesystem;
 namespace traj = flightenv::trajectory;
 using json = nlohmann::json;
+namespace reentry_alg = flightenv::reentry::algorithms;
 
 namespace {
 
@@ -407,43 +409,118 @@ void PatchTrajectoryStateFromBallisticState(const json& state,
   target.position_ned_m = {pos_x, pos_y, pos_z};
 }
 
-json BallisticStateFromSample(const traj::TrajectorySample& sample,
-                              const std::string& object_id,
-                              const std::string& source) {
-  const traj::TrajectoryState& state = sample.state;
-  const double time_s = state.time_s;
-  const double h_m = state.lla_rad_m[2];
-  const double pos_x = state.position_ned_m[0];
-  const double pos_y = state.position_ned_m[1];
-  const double pos_z = state.position_ned_m[2];
-  json values = {{"time", time_s},
-                 {"h", h_m},
-                 {"ma", sample.mach},
-                 {"alpha", sample.angle_of_attack_rad},
-                 {"beta", sample.sideslip_rad},
-                 {"q", sample.dynamic_pressure_pa},
-                 {"pos_x", pos_x},
-                 {"pos_y", pos_y},
-                 {"pos_z", pos_z},
-                 {"rudder1", 0.0},
-                 {"rudder2", 0.0},
-                 {"rudder3", 0.0},
-                 {"rudder4", 0.0}};
+FeStringRef StringLiteralRef(const char* text) {
+  return FeStringRef{text, static_cast<std::uint64_t>(std::strlen(text))};
+}
+
+FeFrameReentryBallisticStateV1 EmptyBallisticFrame(double time_s) {
+  FeFrameReentryBallisticStateV1 frame{};
+  frame.header.schema_id = StringLiteralRef("reentry.ballistic_state.v1");
+  frame.header.contract_id = StringLiteralRef("reentry.ballistic_state.v1");
+  frame.header.time_s = time_s;
+  frame.value.time = time_s;
+  frame.uncertainty.kind = FE_UNCERTAINTY_NONE;
+  return frame;
+}
+
+FeFrameReentryBallisticStateV1 BallisticFrameFromTrajectoryState(
+    const traj::TrajectoryState& state) {
+  FeFrameReentryBallisticStateV1 frame = EmptyBallisticFrame(state.time_s);
+  frame.value.h = state.lla_rad_m[2];
+  frame.value.pos_x = state.position_ned_m[0];
+  frame.value.pos_y = state.position_ned_m[1];
+  frame.value.pos_z = state.position_ned_m[2];
+  return frame;
+}
+
+FeFrameReentryBallisticStateV1 BallisticFrameFromSample(
+    const traj::TrajectorySample& sample) {
+  FeFrameReentryBallisticStateV1 frame =
+      BallisticFrameFromTrajectoryState(sample.state);
+  frame.value.ma = sample.mach;
+  frame.value.alpha = sample.angle_of_attack_rad;
+  frame.value.beta = sample.sideslip_rad;
+  frame.value.q = sample.dynamic_pressure_pa;
+  return frame;
+}
+
+FeFrameReentryBallisticStateV1 BallisticFrameFromJsonState(
+    const json& state,
+    const FeFrameReentryBallisticStateV1& fallback) {
+  FeFrameReentryBallisticStateV1 frame = fallback;
+  frame.value.time = StateValueOr(state, "time", frame.value.time);
+  frame.value.h = StateValueOr(state, "h", frame.value.h);
+  frame.value.ma = StateValueOr(state, "ma", frame.value.ma);
+  frame.value.alpha = StateValueOr(state, "alpha", frame.value.alpha);
+  frame.value.beta = StateValueOr(state, "beta", frame.value.beta);
+  frame.value.q = StateValueOr(state, "q", frame.value.q);
+  frame.value.pos_x = StateValueOr(state, "pos_x", frame.value.pos_x);
+  frame.value.pos_y = StateValueOr(state, "pos_y", frame.value.pos_y);
+  frame.value.pos_z = StateValueOr(state, "pos_z", frame.value.pos_z);
+  frame.value.rudder1 = StateValueOr(state, "rudder1", frame.value.rudder1);
+  frame.value.rudder2 = StateValueOr(state, "rudder2", frame.value.rudder2);
+  frame.value.rudder3 = StateValueOr(state, "rudder3", frame.value.rudder3);
+  frame.value.rudder4 = StateValueOr(state, "rudder4", frame.value.rudder4);
+  frame.header.time_s = frame.value.time;
+  return frame;
+}
+
+json BallisticStateJsonFromTypedFrame(
+    const FeFrameReentryBallisticStateV1& frame,
+    const std::string& object_id,
+    const std::string& source,
+    const json& trajectory_state) {
+  const FeReentryBallisticStateV1& state = frame.value;
+  json values = {{"time", state.time},
+                 {"h", state.h},
+                 {"ma", state.ma},
+                 {"alpha", state.alpha},
+                 {"beta", state.beta},
+                 {"q", state.q},
+                 {"pos_x", state.pos_x},
+                 {"pos_y", state.pos_y},
+                 {"pos_z", state.pos_z},
+                 {"rudder1", state.rudder1},
+                 {"rudder2", state.rudder2},
+                 {"rudder3", state.rudder3},
+                 {"rudder4", state.rudder4}};
   return json{{"contract_id", "reentry.ballistic_state.v1"},
               {"frame_contract", "StateSnapshot.v1"},
               {"object_id", object_id},
               {"source", source},
-              {"time_id", static_cast<int>(std::llround(time_s * 1000.0))},
+              {"time_id", static_cast<int>(std::llround(state.time * 1000.0))},
               {"variables",
                json::array({"time", "h", "ma", "alpha", "beta", "q", "pos_x",
                             "pos_y", "pos_z", "rudder1", "rudder2", "rudder3",
                             "rudder4"})},
               {"values", values},
               {"inline_values",
-               json::array({time_s, h_m, sample.mach, sample.angle_of_attack_rad,
-                            sample.sideslip_rad, sample.dynamic_pressure_pa, pos_x,
-                            pos_y, pos_z, 0.0, 0.0, 0.0, 0.0})},
-              {"trajectory_state", TrajectoryStateToJson(state)}};
+               json::array({state.time, state.h, state.ma, state.alpha,
+                            state.beta, state.q, state.pos_x, state.pos_y,
+                            state.pos_z, state.rudder1, state.rudder2,
+                            state.rudder3, state.rudder4})},
+              {"trajectory_state", trajectory_state}};
+}
+
+json TypedTransitionEvidence(
+    const reentry_alg::BallisticTransitionStepOutput& typed_step) {
+  return json{{"input_dto", "FeOpReentryBallisticTransitionAtomicV1Input"},
+              {"output_dto", "FeOpReentryBallisticTransitionAtomicV1Output"},
+              {"input_time_s", typed_step.input_time_s},
+              {"output_time_s", typed_step.output_time_s},
+              {"actual_delta_t_s", typed_step.actual_delta_t_s},
+              {"requested_delta_t_s", typed_step.requested_delta_t_s},
+              {"monotonic_time", typed_step.monotonic_time},
+              {"finite_values", typed_step.finite_values},
+              {"json_operator_io_forbidden", true}};
+}
+
+json BallisticStateFromSample(const traj::TrajectorySample& sample,
+                              const std::string& object_id,
+                              const std::string& source) {
+  return BallisticStateJsonFromTypedFrame(
+      BallisticFrameFromSample(sample), object_id, source,
+      TrajectoryStateToJson(sample.state));
 }
 
 json BallisticStateFromReplaySample(const json& sample,
@@ -534,6 +611,11 @@ json ExecuteRealTrajectory(const json& request) {
   if (input_state) {
     PatchTrajectoryStateFromBallisticState(*input_state, prediction_request.initial_state);
   }
+  FeFrameReentryBallisticStateV1 typed_input =
+      BallisticFrameFromTrajectoryState(prediction_request.initial_state);
+  if (input_state) {
+    typed_input = BallisticFrameFromJsonState(*input_state, typed_input);
+  }
   const double input_time_s = prediction_request.initial_state.time_s;
 
   auto predictor = traj::CreateTrajectoryPredictor();
@@ -554,8 +636,14 @@ json ExecuteRealTrajectory(const json& request) {
   const traj::TrajectorySample& selected = prediction_result.samples[selected_index];
   const double output_time_s = selected.state.time_s;
   const std::string object_id = request.value("object_id", "reentry_vehicle");
-  json state_next =
-      BallisticStateFromSample(selected, object_id, "FlightEnvTrajectory.lib");
+  FeOpReentryBallisticTransitionAtomicV1Input operator_input{};
+  operator_input.state_current = typed_input;
+  const auto typed_step = reentry_alg::BuildBallisticTransitionStep(
+      reentry_alg::BallisticTransitionStepInput{operator_input, delta_t_s},
+      BallisticFrameFromSample(selected));
+  json state_next = BallisticStateJsonFromTypedFrame(
+      typed_step.io.state_next, object_id, "FlightEnvTrajectory.lib",
+      TrajectoryStateToJson(selected.state));
 
   json result = CommonResult(request, "executed");
   result.update(json{{"source", "FlightEnvTrajectory.lib"},
@@ -570,6 +658,7 @@ json ExecuteRealTrajectory(const json& request) {
                      {"selected_sample_index", selected_index},
                      {"trajectory_sample_count", prediction_result.samples.size()},
                      {"trajectory_diagnostic", prediction_result.diagnostic},
+                     {"typed_transition", TypedTransitionEvidence(typed_step)},
                      {"outputs",
                       json{{"state.next", state_next},
                            {"trajectory.samples",
@@ -878,7 +967,8 @@ void InitializeRealTrajectorySession(AdapterHandle* handle,
 
 json ExecuteRealTrajectorySession(AdapterHandle* handle, const json& request) {
   DebugAdapter("ExecuteRealTrajectorySession: begin");
-  const bool has_input_state = FindInputState(request) != nullptr;
+  const json* input_state = FindInputState(request);
+  const bool has_input_state = input_state != nullptr;
   bool rebased_from_input_state = false;
   if (!handle->trajectory_session_initialized) {
     DebugAdapter("ExecuteRealTrajectorySession: initialize before step");
@@ -907,6 +997,11 @@ json ExecuteRealTrajectorySession(AdapterHandle* handle, const json& request) {
   const traj::TrajectorySessionSnapshot before_step =
       handle->trajectory_session->Snapshot();
   const double input_time_s = before_step.current_sample.state.time_s;
+  FeFrameReentryBallisticStateV1 typed_input =
+      BallisticFrameFromSample(before_step.current_sample);
+  if (input_state) {
+    typed_input = BallisticFrameFromJsonState(*input_state, typed_input);
+  }
   DebugAdapter("ExecuteRealTrajectorySession: step dt=" +
                std::to_string(step_options.delta_t_s));
   const traj::TrajectoryStepResult step =
@@ -932,6 +1027,15 @@ json ExecuteRealTrajectorySession(AdapterHandle* handle, const json& request) {
 
   const traj::TrajectorySessionSnapshot snapshot =
       handle->trajectory_session->Snapshot();
+  FeOpReentryBallisticTransitionAtomicV1Input operator_input{};
+  operator_input.state_current = typed_input;
+  const auto typed_step = reentry_alg::BuildBallisticTransitionStep(
+      reentry_alg::BallisticTransitionStepInput{operator_input,
+                                                step_options.delta_t_s},
+      BallisticFrameFromSample(step.sample));
+  json state_next = BallisticStateJsonFromTypedFrame(
+      typed_step.io.state_next, object_id, "FlightEnvTrajectory.session",
+      TrajectoryStateToJson(step.sample.state));
   json result = CommonResult(request, "executed");
   result.update(json{
       {"source", "FlightEnvTrajectory.lib"},
@@ -950,11 +1054,10 @@ json ExecuteRealTrajectorySession(AdapterHandle* handle, const json& request) {
       {"step_index", step.step_index},
       {"finished", step.finished},
       {"trajectory_diagnostic", step.diagnostic},
+      {"typed_transition", TypedTransitionEvidence(typed_step)},
       {"session_snapshot", SnapshotToJson(snapshot)},
       {"outputs",
-       json{{"state.next",
-             BallisticStateFromSample(step.sample, object_id,
-                                      "FlightEnvTrajectory.session")},
+       json{{"state.next", std::move(state_next)},
             {"trajectory.samples", std::move(compact_samples)}}}});
   return result;
 }

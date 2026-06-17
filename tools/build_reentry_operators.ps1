@@ -9,6 +9,10 @@ param(
 
     [string]$SharedDepsRoot = '',
 
+    [string]$TypedDtoRoot = '',
+
+    [string]$Python = 'python',
+
     [switch]$VerboseMSBuild
 )
 
@@ -150,11 +154,39 @@ if ([string]::IsNullOrWhiteSpace($WorkspaceRoot)) {
 }
 $WorkspaceRoot = Resolve-PathValue -PathValue $WorkspaceRoot -BasePath $workspaceHome
 
+if ([string]::IsNullOrWhiteSpace($TypedDtoRoot)) {
+    if (-not [string]::IsNullOrWhiteSpace($env:FLIGHTENV_TYPED_DTO_ROOT)) {
+        $TypedDtoRoot = $env:FLIGHTENV_TYPED_DTO_ROOT
+    }
+    else {
+        $TypedDtoRoot = Join-Path $workspaceHome '_local_artifacts\platform-pdk\codegen\reentry_vehicle\dev'
+    }
+}
+$TypedDtoRoot = Resolve-PathValue -PathValue $TypedDtoRoot -BasePath $workspaceHome
+
+$pdkRoot = Join-Path $workspaceHome 'flightenv-platform-pdk'
+$pdkCli = Join-Path $pdkRoot 'tools\flightenv-platform-cli\flightenv-platform-cli.py'
+$objectPackageRoot = Join-Path $workspaceHome 'flightenv-object-reentry-vehicle'
+if (-not (Test-Path -LiteralPath $pdkCli -PathType Leaf)) {
+    throw "PDK CLI not found for TypedDTO generation: $pdkCli"
+}
+if (-not (Test-Path -LiteralPath $objectPackageRoot -PathType Container)) {
+    throw "Object package not found for TypedDTO generation: $objectPackageRoot"
+}
+& $Python $pdkCli codegen typed-dto `
+    --root $pdkRoot `
+    --object-package $objectPackageRoot `
+    --out-dir $TypedDtoRoot
+if ($LASTEXITCODE -ne 0) {
+    throw "TypedDTO codegen failed with exit code $LASTEXITCODE"
+}
+
 $legacyLibArch = if ($Platform -eq 'x64') { 'win64' } else { 'win32' }
 $legacyLibSuffix = if ($Configuration -eq 'Debug') { 'MTd' } else { 'MT' }
 
 $requiredDeps = @(
     (Join-Path $SharedDepsRoot 'include\nlohmann\json.hpp'),
+    (Join-Path $TypedDtoRoot 'include\flightenv_typed_dto\fe_typed_dto_c.h'),
     (Join-Path $SharedDepsRoot ("lib\legacy_blas_lapack\blas_{0}_{1}.lib" -f $legacyLibArch, $legacyLibSuffix)),
     (Join-Path $SharedDepsRoot ("lib\legacy_blas_lapack\lapack_{0}_{1}.lib" -f $legacyLibArch, $legacyLibSuffix))
 )
@@ -197,6 +229,7 @@ Write-Host "  config      = $Configuration"
 Write-Host "  platform    = $Platform"
 Write-Host "  workspace   = $WorkspaceRoot"
 Write-Host "  shared deps = $SharedDepsRoot"
+Write-Host "  typed dto   = $TypedDtoRoot"
 Write-Host "  MSBuild     = $msbuild"
 
 Normalize-ProcessPathEnvironment
@@ -208,6 +241,7 @@ foreach ($project in $projects) {
         "/p:Platform=$Platform" `
         "/p:FlightEnvDepsWorkspaceRoot=$WorkspaceRoot" `
         "/p:FlightEnvSharedDepsRoot=$SharedDepsRoot" `
+        "/p:FlightEnvTypedDtoRoot=$TypedDtoRoot" `
         "/v:$verbosity"
 
     if ($LASTEXITCODE -ne 0) {

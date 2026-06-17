@@ -1,4 +1,5 @@
 #include "FlightEnvPlatform/Adapter/AdapterAbi.hpp"
+#include "ReentryFieldOperatorAlgorithms.hpp"
 
 #include <algorithm>
 #include <array>
@@ -27,6 +28,7 @@
 
 namespace fs = std::filesystem;
 using json = nlohmann::json;
+namespace field_alg = flightenv::reentry::algorithms;
 
 namespace {
 
@@ -99,229 +101,8 @@ struct LegacyModelPackage {
 LegacyModelPackage LoadLegacyModelPackageFromRequest(const json& request);
 bool SameModelPackageRoot(const LegacyModelPackage& lhs, const LegacyModelPackage& rhs);
 json LegacyPackageSnapshot(const LegacyModelPackage& package);
-
-struct LocalPfParticle {
-  std::vector<double> state;
-  double weight = 1.0;
-};
-
-struct LocalPfDiagnostics {
-  int step_index = 0;
-  int particle_count = 0;
-  double effective_sample_size = 0.0;
-  bool resampled = false;
-  double max_abs_residual = 0.0;
-  std::vector<double> residual_preview;
-};
-
-struct LocalPfResult {
-  std::vector<double> posterior_state;
-  LocalPfDiagnostics diagnostics;
-};
-
-class LocalParticleFilterSession {
- public:
-  void Reset() {
-    initialized_ = false;
-    step_index_ = 0;
-    particles_.clear();
-  }
-
-  bool initialized() const {
-    return initialized_;
-  }
-
-  int step_index() const {
-    return step_index_;
-  }
-
-  LocalPfResult Update(const std::vector<double>& prior_state,
-                       const std::vector<double>& actual_observation,
-                       const std::vector<double>& observation_sigma,
-                       const std::function<std::vector<double>(const std::vector<double>&)>& observation_model,
-                       int requested_particle_count,
-                       unsigned int seed) {
-    if (prior_state.empty()) {
-      return LocalPfResult{};
-    }
-    const int particle_count = std::clamp(requested_particle_count, 32, 4096);
-    if (!initialized_ || particles_.empty() ||
-        particles_.front().state.size() != prior_state.size() ||
-        static_cast<int>(particles_.size()) != particle_count) {
-      rng_.seed(seed == 0U ? 20260613U : seed);
-      InitializeParticles(prior_state, particle_count);
-    } else {
-      MoveParticlesTowardPrior(prior_state);
-    }
-
-    const std::vector<double> prior_observation = observation_model(prior_state);
-    const std::size_t obs_count =
-        std::min({actual_observation.size(), observation_sigma.size(), prior_observation.size()});
-    std::vector<double> residual(obs_count, 0.0);
-    double max_abs_residual = 0.0;
-    for (std::size_t i = 0; i < obs_count; ++i) {
-      residual[i] = actual_observation[i] - prior_observation[i];
-      max_abs_residual = std::max(max_abs_residual, std::abs(residual[i]));
-    }
-    if (obs_count > 0) {
-      UpdateWeights(actual_observation, observation_sigma, observation_model, obs_count);
-    } else {
-      NormalizeUniformWeights();
-    }
-
-    double ess = EffectiveSampleSize();
-    bool resampled = false;
-    if (ess < static_cast<double>(particles_.size()) * 0.5) {
-      SystematicResample();
-      ess = EffectiveSampleSize();
-      resampled = true;
-    }
-    ++step_index_;
-
-    LocalPfDiagnostics diagnostics;
-    diagnostics.step_index = step_index_;
-    diagnostics.particle_count = static_cast<int>(particles_.size());
-    diagnostics.effective_sample_size = ess;
-    diagnostics.resampled = resampled;
-    diagnostics.max_abs_residual = max_abs_residual;
-    diagnostics.residual_preview.assign(
-        residual.begin(),
-        residual.begin() + static_cast<std::ptrdiff_t>(std::min<std::size_t>(residual.size(), 16)));
-    return LocalPfResult{PosteriorMean(), diagnostics};
-  }
-
- private:
-  void InitializeParticles(const std::vector<double>& prior_state, int particle_count) {
-    initialized_ = true;
-    particles_.assign(static_cast<std::size_t>(particle_count), LocalPfParticle{});
-    const double weight = 1.0 / static_cast<double>(particle_count);
-    for (LocalPfParticle& particle : particles_) {
-      particle.state = prior_state;
-      particle.weight = weight;
-      for (std::size_t i = 0; i < particle.state.size(); ++i) {
-        const double sigma = std::max(std::abs(prior_state[i]) * 0.015, 1.0e-6);
-        std::normal_distribution<double> noise(0.0, sigma);
-        particle.state[i] += noise(rng_);
-      }
-    }
-  }
-
-  void MoveParticlesTowardPrior(const std::vector<double>& prior_state) {
-    std::vector<double> previous_mean = PosteriorMean();
-    if (previous_mean.size() != prior_state.size()) {
-      previous_mean = prior_state;
-    }
-    for (LocalPfParticle& particle : particles_) {
-      for (std::size_t i = 0; i < particle.state.size(); ++i) {
-        const double deterministic_delta = prior_state[i] - previous_mean[i];
-        const double sigma = std::max(std::abs(prior_state[i]) * 0.005, 1.0e-6);
-        std::normal_distribution<double> noise(0.0, sigma);
-        particle.state[i] += deterministic_delta + noise(rng_);
-      }
-    }
-  }
-
-  void UpdateWeights(const std::vector<double>& actual_observation,
-                     const std::vector<double>& observation_sigma,
-                     const std::function<std::vector<double>(const std::vector<double>&)>& observation_model,
-                     std::size_t obs_count) {
-    std::vector<double> log_weights(particles_.size(), 0.0);
-    double max_log_weight = -std::numeric_limits<double>::infinity();
-    for (std::size_t p = 0; p < particles_.size(); ++p) {
-      const std::vector<double> predicted = observation_model(particles_[p].state);
-      double log_likelihood = 0.0;
-      for (std::size_t i = 0; i < obs_count && i < predicted.size(); ++i) {
-        const double sigma = std::max(std::abs(observation_sigma[i]), 1.0e-9);
-        const double normalized = (actual_observation[i] - predicted[i]) / sigma;
-        log_likelihood += -0.5 * normalized * normalized;
-      }
-      log_weights[p] = log_likelihood;
-      max_log_weight = std::max(max_log_weight, log_likelihood);
-    }
-    double weight_sum = 0.0;
-    for (std::size_t p = 0; p < particles_.size(); ++p) {
-      particles_[p].weight = std::exp(log_weights[p] - max_log_weight);
-      weight_sum += particles_[p].weight;
-    }
-    if (weight_sum <= 0.0 || !std::isfinite(weight_sum)) {
-      NormalizeUniformWeights();
-      return;
-    }
-    for (LocalPfParticle& particle : particles_) {
-      particle.weight /= weight_sum;
-    }
-  }
-
-  void NormalizeUniformWeights() {
-    if (particles_.empty()) {
-      return;
-    }
-    const double weight = 1.0 / static_cast<double>(particles_.size());
-    for (LocalPfParticle& particle : particles_) {
-      particle.weight = weight;
-    }
-  }
-
-  double EffectiveSampleSize() const {
-    double weight_square_sum = 0.0;
-    for (const LocalPfParticle& particle : particles_) {
-      weight_square_sum += particle.weight * particle.weight;
-    }
-    return weight_square_sum <= 0.0 ? 0.0 : 1.0 / weight_square_sum;
-  }
-
-  std::vector<double> PosteriorMean() const {
-    if (particles_.empty()) {
-      return {};
-    }
-    std::vector<double> mean(particles_.front().state.size(), 0.0);
-    for (const LocalPfParticle& particle : particles_) {
-      for (std::size_t i = 0; i < mean.size(); ++i) {
-        mean[i] += particle.state[i] * particle.weight;
-      }
-    }
-    return mean;
-  }
-
-  void SystematicResample() {
-    if (particles_.empty()) {
-      return;
-    }
-    std::vector<double> cumulative(particles_.size(), 0.0);
-    double total = 0.0;
-    for (std::size_t i = 0; i < particles_.size(); ++i) {
-      total += particles_[i].weight;
-      cumulative[i] = total;
-    }
-    if (total <= 0.0 || !std::isfinite(total)) {
-      NormalizeUniformWeights();
-      return;
-    }
-    for (double& value : cumulative) {
-      value /= total;
-    }
-    std::uniform_real_distribution<double> start_dist(0.0, 1.0 / static_cast<double>(particles_.size()));
-    double u = start_dist(rng_);
-    const double step = 1.0 / static_cast<double>(particles_.size());
-    std::vector<LocalPfParticle> resampled;
-    resampled.reserve(particles_.size());
-    std::size_t source_index = 0;
-    for (std::size_t i = 0; i < particles_.size(); ++i) {
-      while (source_index + 1 < cumulative.size() && u > cumulative[source_index]) {
-        ++source_index;
-      }
-      resampled.push_back(particles_[source_index]);
-      resampled.back().weight = step;
-      u += step;
-    }
-    particles_ = std::move(resampled);
-  }
-
-  bool initialized_ = false;
-  int step_index_ = 0;
-  std::mt19937 rng_{20260613U};
-  std::vector<LocalPfParticle> particles_;
-};
+field_alg::BpnnModelCore BpnnCoreView(const LegacyBpnnModel& model);
+field_alg::PodScalarFieldCore PodCoreView(const PodModel& model);
 
 struct FieldBundleContext {
   bool initialized = false;
@@ -330,9 +111,15 @@ struct FieldBundleContext {
   std::vector<std::string> shared_resource_ids;
   std::map<std::string, std::string> resource_checksums;
   LegacyModelPackage model_package;
-  LocalParticleFilterSession pf_session;
+  field_alg::LocalParticleFilterSession pf_session;
   std::string rul_run_id;
   double last_remaining_life_s = -1.0;
+  std::string damage_session_key;
+  std::vector<double> last_damage_values;
+  int last_damage_loop_iteration = -1;
+  std::string ablation_session_key;
+  std::vector<double> last_ablation_values;
+  int last_ablation_loop_iteration = -1;
 
   json EnsureInitialized(const json& request) {
     ++active_handles;
@@ -380,6 +167,15 @@ struct FieldBundleContext {
                 {"remaining_life_session",
                  {{"run_id", rul_run_id},
                   {"last_remaining_life_s", last_remaining_life_s}}},
+                {"accumulation_sessions",
+                 {{"damage",
+                   {{"session_key", damage_session_key},
+                    {"last_loop_iteration", last_damage_loop_iteration},
+                    {"value_count", last_damage_values.size()}}},
+                  {"ablation",
+                   {{"session_key", ablation_session_key},
+                    {"last_loop_iteration", last_ablation_loop_iteration},
+                    {"value_count", last_ablation_values.size()}}}}},
                 {"model_package", LegacyPackageSnapshot(model_package)}};
   }
 };
@@ -578,10 +374,20 @@ std::vector<double> FindCoefficientsRecursive(const json& value,
   }
   if (value.is_object()) {
     for (const std::string& port : port_names) {
-      if (value.contains(port) && value.at(port).is_object()) {
+      if (value.contains(port)) {
         const json& state = value.at(port);
-        if (state.contains("coefficients") && state.at("coefficients").is_array()) {
+        if (state.is_object() && state.contains("coefficients") &&
+            state.at("coefficients").is_array()) {
           return state.at("coefficients").get<std::vector<double>>();
+        }
+        if (state.is_array()) {
+          bool all_numbers = true;
+          for (const json& item : state) {
+            all_numbers = all_numbers && item.is_number();
+          }
+          if (all_numbers) {
+            return state.get<std::vector<double>>();
+          }
         }
       }
     }
@@ -606,6 +412,171 @@ std::vector<double> FindCoefficientsRecursive(const json& value,
           !found.empty()) {
         return found;
       }
+    }
+  }
+  return {};
+}
+
+std::vector<double> JsonNumberArray(const json& value) {
+  if (!value.is_array()) {
+    return {};
+  }
+  std::vector<double> numbers;
+  numbers.reserve(value.size());
+  for (const json& item : value) {
+    if (!item.is_number()) {
+      return {};
+    }
+    numbers.push_back(item.get<double>());
+  }
+  return numbers;
+}
+
+bool FieldNameMatches(const json& value, const std::string& field_name) {
+  if (!value.is_object() || !value.contains("field_name") || !value.at("field_name").is_string()) {
+    return true;
+  }
+  return value.at("field_name").get<std::string>() == field_name;
+}
+
+std::vector<double> CoefficientsFromFieldValue(const json& value,
+                                               const std::string& field_name) {
+  if (auto numbers = JsonNumberArray(value); !numbers.empty()) {
+    return numbers;
+  }
+  if (!value.is_object()) {
+    return {};
+  }
+
+  const std::string component_key = field_name + "_coefficients";
+  if (value.contains(component_key)) {
+    if (auto numbers = JsonNumberArray(value.at(component_key)); !numbers.empty()) {
+      return numbers;
+    }
+  }
+  if (value.contains("components") && value.at("components").is_object() &&
+      value.at("components").contains(component_key)) {
+    if (auto numbers = JsonNumberArray(value.at("components").at(component_key)); !numbers.empty()) {
+      return numbers;
+    }
+  }
+  if (value.contains("coefficients") && FieldNameMatches(value, field_name)) {
+    if (auto numbers = JsonNumberArray(value.at("coefficients")); !numbers.empty()) {
+      return numbers;
+    }
+  }
+  return {};
+}
+
+std::vector<double> FindCoefficientsForFieldRecursive(const json& value,
+                                                      const std::string& field_name,
+                                                      const std::vector<std::string>& port_names,
+                                                      int depth = 0) {
+  if (depth > 12) {
+    return {};
+  }
+  if (value.is_object()) {
+    for (const std::string& port : port_names) {
+      if (value.contains(port)) {
+        if (auto found = CoefficientsFromFieldValue(value.at(port), field_name); !found.empty()) {
+          return found;
+        }
+      }
+    }
+    if (value.contains("outputs") && value.at("outputs").is_object()) {
+      if (auto found = FindCoefficientsForFieldRecursive(
+              value.at("outputs"), field_name, port_names, depth + 1);
+          !found.empty()) {
+        return found;
+      }
+    }
+    if (auto found = CoefficientsFromFieldValue(value, field_name); !found.empty()) {
+      return found;
+    }
+    for (auto it = value.begin(); it != value.end(); ++it) {
+      if (auto found = FindCoefficientsForFieldRecursive(
+              it.value(), field_name, port_names, depth + 1);
+          !found.empty()) {
+        return found;
+      }
+    }
+  } else if (value.is_array()) {
+    for (const json& item : value) {
+      if (auto found = FindCoefficientsForFieldRecursive(
+              item, field_name, port_names, depth + 1);
+          !found.empty()) {
+        return found;
+      }
+    }
+  }
+  return {};
+}
+
+const json* FindValueByKeyRecursive(const json& value,
+                                    const std::string& key,
+                                    int depth = 0) {
+  if (depth > 12) {
+    return nullptr;
+  }
+  if (value.is_object()) {
+    if (value.contains(key)) {
+      return &value.at(key);
+    }
+    for (auto it = value.begin(); it != value.end(); ++it) {
+      if (const json* found = FindValueByKeyRecursive(it.value(), key, depth + 1)) {
+        return found;
+      }
+    }
+  } else if (value.is_array()) {
+    for (const json& item : value) {
+      if (const json* found = FindValueByKeyRecursive(item, key, depth + 1)) {
+        return found;
+      }
+    }
+  }
+  return nullptr;
+}
+
+std::vector<double> FindCoefficientsInCurrentDependencies(const json& upstream,
+                                                          const std::vector<std::string>& port_names,
+                                                          std::string* source_key) {
+  if (!upstream.is_object()) {
+    return {};
+  }
+  for (auto it = upstream.begin(); it != upstream.end(); ++it) {
+    const std::string key = it.key();
+    if (key.rfind("__", 0) == 0 || key == "external_observation") {
+      continue;
+    }
+    if (auto found = FindCoefficientsRecursive(it.value(), port_names); !found.empty()) {
+      if (source_key != nullptr) {
+        *source_key = key;
+      }
+      return found;
+    }
+  }
+  return {};
+}
+
+std::vector<double> FindCoefficientsForFieldInCurrentDependencies(
+    const json& upstream,
+    const std::string& field_name,
+    const std::vector<std::string>& port_names,
+    std::string* source_key) {
+  if (!upstream.is_object()) {
+    return {};
+  }
+  for (auto it = upstream.begin(); it != upstream.end(); ++it) {
+    const std::string key = it.key();
+    if (key.rfind("__", 0) == 0 || key == "external_observation") {
+      continue;
+    }
+    if (auto found = FindCoefficientsForFieldRecursive(it.value(), field_name, port_names);
+        !found.empty()) {
+      if (source_key != nullptr) {
+        *source_key = key;
+      }
+      return found;
     }
   }
   return {};
@@ -665,13 +636,16 @@ std::string UnitForField(const std::string& field_name) {
     return "W/m2";
   }
   if (field_name == "strain") {
-    return "strain";
+    return "Pa";
   }
   if (field_name == "temperature") {
     return "K";
   }
   if (field_name == "damage" || field_name == "ablation") {
     return "ratio";
+  }
+  if (field_name == "rul" || field_name == "remaining_life") {
+    return "s";
   }
   return "";
 }
@@ -687,7 +661,13 @@ std::string ComponentIdForLayout(const std::string& layout_ref) {
 }
 
 std::string PathText(const fs::path& path) {
-  return path.generic_string();
+  std::string text = path.generic_string();
+  constexpr const char* generic_long_drive_prefix = "//?/";
+  if (text.rfind(generic_long_drive_prefix, 0) == 0 && text.size() > 6 &&
+      std::isalpha(static_cast<unsigned char>(text[4])) && text[5] == ':') {
+    text = text.substr(4);
+  }
+  return text;
 }
 
 fs::path WorkspaceRootFromCurrentPath() {
@@ -751,6 +731,16 @@ std::optional<fs::path> LocalPathFromString(const std::string& raw_text,
   if (text.rfind(file_prefix, 0) == 0) {
     text = text.substr(std::string(file_prefix).size());
   }
+  constexpr const char* generic_long_drive_prefix = "//?/";
+  if (text.rfind(generic_long_drive_prefix, 0) == 0 && text.size() > 6 &&
+      std::isalpha(static_cast<unsigned char>(text[4])) && text[5] == ':') {
+    text = text.substr(4);
+  }
+  constexpr const char* win_long_drive_prefix = R"(\\?\)";
+  if (text.rfind(win_long_drive_prefix, 0) == 0 && text.size() > 6 &&
+      std::isalpha(static_cast<unsigned char>(text[4])) && text[5] == ':') {
+    text = text.substr(4);
+  }
   if (text.rfind("catalog://", 0) == 0 || text.rfind("object://", 0) == 0) {
     return std::nullopt;
   }
@@ -766,7 +756,27 @@ std::optional<fs::path> LocalPathFromString(const std::string& raw_text,
   if (path.is_relative()) {
     path = workspace_root / path;
   }
-  return fs::weakly_canonical(path);
+  try {
+    return fs::weakly_canonical(path);
+  } catch (const std::exception&) {
+    return fs::absolute(path).lexically_normal();
+  }
+}
+
+fs::path WindowsLongPath(const fs::path& path) {
+#ifdef _WIN32
+  const fs::path absolute = fs::absolute(path).lexically_normal();
+  const std::wstring wide = absolute.wstring();
+  if (wide.rfind(LR"(\\?\)", 0) == 0) {
+    return absolute;
+  }
+  if (wide.rfind(LR"(\\)", 0) == 0) {
+    return fs::path(LR"(\\?\UNC\)" + wide.substr(2));
+  }
+  return fs::path(LR"(\\?\)" + wide);
+#else
+  return path;
+#endif
 }
 
 struct ModelPackageDirs {
@@ -1073,48 +1083,9 @@ LegacyBpnnModel LoadLegacyBpnnModel(const fs::path& pred_dir, const std::string&
   return model;
 }
 
-double Sigmoid(double value) {
-  return 1.0 / (1.0 + std::exp(-value));
-}
-
 std::vector<double> PredictWithBpnn(const LegacyBpnnModel& model,
                                     const std::vector<double>& input) {
-  if (input.size() != model.input_dim()) {
-    std::ostringstream os;
-    os << "BPNN input dimension mismatch for " << model.model_name << ": expected "
-       << model.input_dim() << ", actual " << input.size();
-    throw std::runtime_error(os.str());
-  }
-  std::vector<double> current(input.size(), 0.0);
-  for (std::size_t i = 0; i < input.size(); ++i) {
-    const double range = model.input_max[i] - model.input_min[i];
-    current[i] = std::fabs(range) < 1e-12 ? 0.0 : (input[i] - model.input_min[i]) / range;
-  }
-  for (std::size_t layer = 0; layer + 1 < model.layers.size(); ++layer) {
-    const int prev_count = model.layers[layer];
-    const int next_count = model.layers[layer + 1];
-    std::vector<double> next(static_cast<std::size_t>(next_count), 0.0);
-    const std::size_t offset = model.layer_weight_offsets[layer];
-    for (int j = 0; j < next_count; ++j) {
-      double weighted_sum = 0.0;
-      for (int k = 0; k < prev_count; ++k) {
-        const std::size_t weight_index =
-            offset + static_cast<std::size_t>(j * prev_count + k);
-        weighted_sum += current[static_cast<std::size_t>(k)] *
-                        model.weights_by_layer[weight_index];
-      }
-      next[static_cast<std::size_t>(j)] = Sigmoid(weighted_sum);
-    }
-    current = std::move(next);
-  }
-  std::vector<double> output(current.size(), 0.0);
-  for (std::size_t i = 0; i < current.size(); ++i) {
-    const double range = model.output_max[i] - model.output_min[i];
-    output[i] = std::fabs(range) < 1e-12
-                    ? model.output_min[i]
-                    : current[i] * range + model.output_min[i];
-  }
-  return output;
+  return field_alg::RunBpnnTyped(BpnnCoreView(model), input);
 }
 
 json BpnnEvidence(const LegacyBpnnModel& model) {
@@ -1334,6 +1305,29 @@ const LegacyBpnnModel& RequireBpnnModel(const std::string& model_name) {
   return it->second;
 }
 
+field_alg::BpnnModelCore BpnnCoreView(const LegacyBpnnModel& model) {
+  field_alg::BpnnModelCore core;
+  core.model_name = model.model_name;
+  core.input_max = model.input_max;
+  core.input_min = model.input_min;
+  core.output_max = model.output_max;
+  core.output_min = model.output_min;
+  core.layers = model.layers;
+  core.weights_by_layer = model.weights_by_layer;
+  core.layer_weight_offsets = model.layer_weight_offsets;
+  return core;
+}
+
+field_alg::PodScalarFieldCore PodCoreView(const PodModel& model) {
+  field_alg::PodScalarFieldCore core;
+  core.node_count = model.node_count;
+  core.component_count = model.component_count;
+  core.base_order = model.base_order;
+  core.mean = model.mean;
+  core.basis_row_major = model.basis_row_major;
+  return core;
+}
+
 int CoefficientCountForField(const std::string& field_name) {
   if (g_bundle_context.model_package.loaded) {
     const auto it = g_bundle_context.model_package.pod_models.find(field_name);
@@ -1346,36 +1340,23 @@ int CoefficientCountForField(const std::string& field_name) {
 
 std::vector<double> NormalizeVectorSize(std::vector<double> values,
                                         std::size_t expected_count) {
-  if (values.size() > expected_count) {
-    values.resize(expected_count);
-  }
-  while (values.size() < expected_count) {
-    values.push_back(0.0);
-  }
-  return values;
+  return field_alg::NormalizeVectorSizeTyped(std::move(values), expected_count);
 }
 
 std::vector<double> NormalizeCoefficients(std::vector<double> coefficients,
                                           const PodModel& model) {
-  const std::size_t expected =
-      static_cast<std::size_t>(model.base_order * model.component_count);
-  return NormalizeVectorSize(std::move(coefficients), expected);
+  return field_alg::NormalizePodCoefficientsTyped(std::move(coefficients),
+                                                  PodCoreView(model));
 }
 
 std::vector<double> ReconstructScalarField(const PodModel& model,
                                            const std::vector<double>& coefficients) {
-  std::vector<double> values(static_cast<std::size_t>(model.node_count), 0.0);
-  for (int node = 0; node < model.node_count; ++node) {
-    double value = model.mean[static_cast<std::size_t>(node)];
-    for (int order = 0; order < model.base_order; ++order) {
-      const std::size_t basis_index =
-          static_cast<std::size_t>(node * model.base_order + order);
-      value += model.basis_row_major[basis_index] *
-               coefficients[static_cast<std::size_t>(order)];
-    }
-    values[static_cast<std::size_t>(node)] = value;
-  }
-  return values;
+  field_alg::PodReconstructionCoreInput typed_input;
+  typed_input.model = PodCoreView(model);
+  typed_input.coefficients = coefficients;
+  const field_alg::PodReconstructionCoreResult result =
+      field_alg::ReconstructScalarFieldTyped(typed_input);
+  return result.values;
 }
 
 std::vector<double> PreviewValues(const std::vector<double>& values, std::size_t count = 16) {
@@ -1403,6 +1384,58 @@ json PayloadUpstream(const json& request) {
     return json::object();
   }
   return request.at("payload").value("upstream", json::object());
+}
+
+std::string StripChunkSuffix(std::string value) {
+  const std::size_t pos = value.find(".chunk_");
+  if (pos != std::string::npos) {
+    value = value.substr(0, pos);
+  }
+  return value;
+}
+
+int RequestLoopIterationIndex(const json& request) {
+  if (request.contains("loop_iteration_index") && request.at("loop_iteration_index").is_number_integer()) {
+    return request.at("loop_iteration_index").get<int>();
+  }
+  if (request.contains("node") && request.at("node").is_object() &&
+      request.at("node").contains("loop_iteration_index") &&
+      request.at("node").at("loop_iteration_index").is_number_integer()) {
+    return request.at("node").at("loop_iteration_index").get<int>();
+  }
+  return 0;
+}
+
+std::string AccumulationSessionKey(const json& request, const std::string& field_name) {
+  const json upstream = PayloadUpstream(request);
+  std::string branch_id;
+  if (const json* branch_manager = FindValueByKeyRecursive(upstream, "branch_manager")) {
+    if (branch_manager->is_object() && branch_manager->contains("branch_id") &&
+        branch_manager->at("branch_id").is_string()) {
+      branch_id = branch_manager->at("branch_id").get<std::string>();
+    }
+  }
+  if (branch_id.empty() && request.contains("branch_id") && request.at("branch_id").is_string()) {
+    branch_id = request.at("branch_id").get<std::string>();
+  }
+  const std::string run_id =
+      StripChunkSuffix(request.value("run_id", std::string("unknown_run")));
+  return field_name + "|" + (branch_id.empty() ? run_id : branch_id);
+}
+
+double MaxValueOrZero(const std::vector<double>& values);
+
+void ResetAccumulationSessionIfNeeded(const std::string& key,
+                                      int loop_iteration,
+                                      const std::vector<double>& baseline,
+                                      std::string& session_key,
+                                      std::vector<double>& session_values,
+                                      int& session_loop) {
+  if (session_key != key || loop_iteration == 0 || session_values.size() != baseline.size()) {
+    session_key = key;
+    session_values = baseline;
+    session_loop = loop_iteration;
+  }
 }
 
 std::string PredictorModelNameForField(const std::string& field_name) {
@@ -1462,27 +1495,23 @@ PredictionResult PredictRelationCoefficients(const json& request,
   const std::string model_name = PredictorModelNameForField(field_name);
   const LegacyBpnnModel& model = RequireBpnnModel(model_name);
   const std::vector<double> input = TrajectoryFeaturesForBpnn(request, model);
-  const std::vector<double> raw_output = PredictWithBpnn(model, input);
-  std::vector<double> values;
-  if (model_name == "predST") {
-    const std::size_t expected = static_cast<std::size_t>(CoefficientCountForField(field_name));
-    const std::size_t offset = field_name == "temperature" ? expected : 0U;
-    if (raw_output.size() < offset + expected) {
-      throw std::runtime_error("predST output is too short for field: " + field_name);
-    }
-    values.assign(raw_output.begin() + static_cast<std::ptrdiff_t>(offset),
-                  raw_output.begin() + static_cast<std::ptrdiff_t>(offset + expected));
-  } else {
-    values = NormalizeVectorSize(raw_output,
-                                 static_cast<std::size_t>(CoefficientCountForField(field_name)));
-  }
+  const std::size_t expected =
+      static_cast<std::size_t>(CoefficientCountForField(field_name));
+  field_alg::FieldCoefficientPredictionCoreInput typed_input;
+  typed_input.model = BpnnCoreView(model);
+  typed_input.trajectory_features = input;
+  typed_input.expected_coefficient_count = expected;
+  typed_input.raw_output_offset =
+      model_name == "predST" && field_name == "temperature" ? expected : 0U;
+  const field_alg::FieldCoefficientPredictionCoreResult prediction =
+      field_alg::PredictFieldCoefficientsTyped(typed_input);
   return PredictionResult{
-      values,
+      prediction.coefficients,
       json{{"source", "legacy_bpnn"},
            {"role", "coefficient_prediction"},
            {"field_name", field_name},
            {"model", BpnnEvidence(model)},
-           {"vector", VectorSummaryEvidence(input, values)}}};
+           {"vector", VectorSummaryEvidence(input, prediction.coefficients)}}};
 }
 
 PredictionResult PredictRelationCoefficientsFromTrajectory(const std::string& field_name,
@@ -1499,27 +1528,23 @@ PredictionResult PredictRelationCoefficientsFromTrajectory(const std::string& fi
     throw std::runtime_error(os.str());
   }
   const std::vector<double> input = {altitude_m, mach, alpha};
-  const std::vector<double> raw_output = PredictWithBpnn(model, input);
-  std::vector<double> values;
-  if (model_name == "predST") {
-    const std::size_t expected = static_cast<std::size_t>(CoefficientCountForField(field_name));
-    const std::size_t offset = field_name == "temperature" ? expected : 0U;
-    if (raw_output.size() < offset + expected) {
-      throw std::runtime_error("predST output is too short for field: " + field_name);
-    }
-    values.assign(raw_output.begin() + static_cast<std::ptrdiff_t>(offset),
-                  raw_output.begin() + static_cast<std::ptrdiff_t>(offset + expected));
-  } else {
-    values = NormalizeVectorSize(raw_output,
-                                 static_cast<std::size_t>(CoefficientCountForField(field_name)));
-  }
+  const std::size_t expected =
+      static_cast<std::size_t>(CoefficientCountForField(field_name));
+  field_alg::FieldCoefficientPredictionCoreInput typed_input;
+  typed_input.model = BpnnCoreView(model);
+  typed_input.trajectory_features = input;
+  typed_input.expected_coefficient_count = expected;
+  typed_input.raw_output_offset =
+      model_name == "predST" && field_name == "temperature" ? expected : 0U;
+  const field_alg::FieldCoefficientPredictionCoreResult prediction =
+      field_alg::PredictFieldCoefficientsTyped(typed_input);
   return PredictionResult{
-      values,
+      prediction.coefficients,
       json{{"source", "legacy_bpnn"},
            {"role", "coefficient_prediction"},
            {"field_name", field_name},
            {"model", BpnnEvidence(model)},
-           {"vector", VectorSummaryEvidence(input, values)}}};
+           {"vector", VectorSummaryEvidence(input, prediction.coefficients)}}};
 }
 
 json CoefficientState(const std::string& port_id,
@@ -1546,7 +1571,8 @@ json SensorObservation(const json& request,
                        const std::string& input_port,
                        const std::string& output_port,
                        const std::string& contract_id) {
-  std::vector<double> coefficients = FindCoefficientsRecursive(PayloadUpstream(request), {input_port});
+  std::vector<double> coefficients = FindCoefficientsForFieldRecursive(
+      PayloadUpstream(request), field_name, {input_port, field_name + "_coefficients"});
   json coefficient_source_evidence = json{{"source", "upstream"},
                                           {"input_port", input_port}};
   if (coefficients.empty()) {
@@ -1619,10 +1645,42 @@ json ReconstructField(const json& request,
                       const std::string& output_port,
                       const std::string& contract_id) {
   const PodModel& model = RequirePodModel(field_name);
-  std::vector<double> coefficients = FindCoefficientsRecursive(PayloadUpstream(request), {input_port});
+  const json upstream = PayloadUpstream(request);
+  std::string coefficient_source = input_port;
+  std::string source_node;
+  std::vector<double> coefficients;
+  const std::vector<std::string> accepted_ports = {
+      input_port,
+      "state." + field_name + ".coef",
+      "state." + field_name + ".next",
+      "state." + field_name,
+      "state.posterior",
+      field_name + "_coefficients"};
+  if (auto current = FindCoefficientsForFieldInCurrentDependencies(
+          upstream, field_name, accepted_ports, &source_node);
+      !current.empty()) {
+    coefficients = std::move(current);
+    coefficient_source = source_node + "." + field_name + "_coefficients";
+  } else if (const json* posterior = FindValueByKeyRecursive(upstream, "state.posterior")) {
+    coefficients = FindCoefficientsForFieldRecursive(
+        *posterior, field_name, {field_name + "_coefficients"});
+    if (!coefficients.empty()) {
+      coefficient_source = "state.posterior." + field_name + "_coefficients";
+      source_node = "__previous_posterior_state__";
+    }
+  }
+  if (coefficients.empty()) {
+    coefficients = FindCoefficientsForFieldInCurrentDependencies(
+        upstream, field_name, accepted_ports, &source_node);
+  }
+  if (coefficients.empty()) {
+    coefficients = FindCoefficientsForFieldRecursive(upstream, field_name, accepted_ports);
+    source_node = "recursive_fallback";
+  }
   const std::size_t input_coefficient_count = coefficients.size();
   json source_model_evidence = json{{"source", "upstream"},
-                                    {"input_port", input_port}};
+                                    {"input_port", coefficient_source},
+                                    {"source_node", source_node}};
   if (coefficients.empty()) {
     PredictionResult predicted = PredictRelationCoefficients(request, field_name);
     coefficients = std::move(predicted.values);
@@ -1765,42 +1823,6 @@ json RuntimeTimeEvidence(const json& request) {
   return json::object();
 }
 
-double MaxAbsValue(const std::vector<double>& values) {
-  double max_abs = 0.0;
-  for (const double value : values) {
-    if (std::isfinite(value)) {
-      max_abs = std::max(max_abs, std::abs(value));
-    }
-  }
-  return max_abs;
-}
-
-std::size_t ArgMaxAbsValue(const std::vector<double>& values) {
-  std::size_t index = 0;
-  double max_abs = -1.0;
-  for (std::size_t i = 0; i < values.size(); ++i) {
-    const double abs_value = std::isfinite(values[i]) ? std::abs(values[i]) : 0.0;
-    if (abs_value > max_abs) {
-      max_abs = abs_value;
-      index = i;
-    }
-  }
-  return index;
-}
-
-std::size_t ArgMaxValue(const std::vector<double>& values) {
-  std::size_t index = 0;
-  double max_value = -std::numeric_limits<double>::infinity();
-  for (std::size_t i = 0; i < values.size(); ++i) {
-    const double value = std::isfinite(values[i]) ? values[i] : -std::numeric_limits<double>::infinity();
-    if (value > max_value) {
-      max_value = value;
-      index = i;
-    }
-  }
-  return index;
-}
-
 double MaxValueOrZero(const std::vector<double>& values) {
   if (values.empty()) {
     return 0.0;
@@ -1885,6 +1907,10 @@ std::optional<fs::path> ExistingPathFromArtifactText(const std::string& text) {
       if (fs::exists(*path) && fs::is_regular_file(*path)) {
         return *path;
       }
+      const fs::path long_path = WindowsLongPath(*path);
+      if (fs::exists(long_path) && fs::is_regular_file(long_path)) {
+        return long_path;
+      }
     }
   } catch (const std::exception&) {
     return std::nullopt;
@@ -1919,6 +1945,46 @@ std::optional<fs::path> DirectArtifactPath(const json& value) {
     if (auto path = ExistingPathFromArtifactText(value.at("uri").get<std::string>())) {
       return path;
     }
+  }
+  return std::nullopt;
+}
+
+json ObjectKeys(const json& value, std::size_t limit = 32) {
+  json keys = json::array();
+  if (!value.is_object()) {
+    return keys;
+  }
+  std::size_t count = 0;
+  for (auto it = value.begin(); it != value.end() && count < limit; ++it, ++count) {
+    keys.push_back(it.key());
+  }
+  return keys;
+}
+
+std::optional<fs::path> FindDirectPortArtifactPath(const json& upstream,
+                                                   const std::vector<std::string>& port_ids) {
+  if (!upstream.is_object()) {
+    return std::nullopt;
+  }
+  auto try_ports = [&](const json& ports) -> std::optional<fs::path> {
+    if (!ports.is_object()) {
+      return std::nullopt;
+    }
+    for (const std::string& port_id : port_ids) {
+      if (port_id.empty() || !ports.contains(port_id)) {
+        continue;
+      }
+      if (auto path = DirectArtifactPath(ports.at(port_id))) {
+        return path;
+      }
+    }
+    return std::nullopt;
+  };
+  if (auto path = try_ports(upstream.value("input_ports", json::object()))) {
+    return path;
+  }
+  if (auto path = try_ports(upstream)) {
+    return path;
   }
   return std::nullopt;
 }
@@ -2093,6 +2159,13 @@ FieldTensorData LoadFieldFromUpstream(const json& request,
                                       const std::string& fallback_layout_ref,
                                       std::size_t fallback_node_count) {
   const json upstream = PayloadUpstream(request);
+  if (auto path = FindDirectPortArtifactPath(upstream, port_ids)) {
+    FieldTensorData loaded =
+        LoadFieldArtifact(*path, fallback_field_name, fallback_contract_id, fallback_layout_ref);
+    if (!loaded.values.empty()) {
+      return loaded;
+    }
+  }
   if (auto path = FindArtifactPathRecursive(upstream, field_names, contract_ids, port_ids)) {
     FieldTensorData loaded =
         LoadFieldArtifact(*path, fallback_field_name, fallback_contract_id, fallback_layout_ref);
@@ -2117,7 +2190,10 @@ FieldTensorData LoadFieldFromUpstream(const json& request,
   field.source_evidence =
       json{{"source", "synthetic_zero_initial_state"},
            {"reason", "no upstream artifact_ref was available for the requested field"},
-           {"fallback_node_count", fallback_node_count}};
+           {"fallback_node_count", fallback_node_count},
+           {"requested_ports", port_ids},
+           {"upstream_keys", ObjectKeys(upstream)},
+           {"input_port_keys", ObjectKeys(upstream.value("input_ports", json::object()))}};
   return field;
 }
 
@@ -2224,22 +2300,29 @@ json AccumulateStructureDamage(const json& request) {
                             {"field.damage.current", "field.damage"}, "damage",
                             "reentry.structure_damage_field.v1", "mesh.structure.full",
                             count);
-  std::vector<double> next(count, 0.0);
-  std::vector<double> rate(count, 0.0);
+  const std::string session_key = AccumulationSessionKey(request, "damage");
+  const int loop_iteration = RequestLoopIterationIndex(request);
+  ResetAccumulationSessionIfNeeded(session_key,
+                                   loop_iteration,
+                                   current_damage.values,
+                                   g_bundle_context.damage_session_key,
+                                   g_bundle_context.last_damage_values,
+                                   g_bundle_context.last_damage_loop_iteration);
+  const double previous_session_max = MaxValueOrZero(g_bundle_context.last_damage_values);
   const double dt = RuntimeDeltaT(request, 0.05);
-  const double strain_scale = std::max(MaxAbsValue(strain.values), 1.0);
-  const json temp_stats = FieldStatistics(temperature.values);
-  const double temp_min = temp_stats.value("min", 0.0);
-  const double temp_max = temp_stats.value("max", temp_min + 1.0);
-  const double temp_range = std::max(std::abs(temp_max - temp_min), 1.0);
-  for (std::size_t i = 0; i < count; ++i) {
-    const double current = i < current_damage.values.size() ? current_damage.values[i] : 0.0;
-    const double strain_ratio = Clamp01(std::abs(strain.values[i]) / strain_scale);
-    const double temp_ratio = Clamp01((temperature.values[i] - temp_min) / temp_range);
-    rate[i] = 0.04 * strain_ratio + 0.03 * temp_ratio;
-    next[i] = Clamp01(current + dt * rate[i]);
-  }
-  const std::size_t critical_index = ArgMaxValue(next);
+  field_alg::StructureDamageAccumulationInput typed_input;
+  typed_input.current_damage = current_damage.values;
+  typed_input.session_damage = g_bundle_context.last_damage_values;
+  typed_input.strain = strain.values;
+  typed_input.temperature = temperature.values;
+  typed_input.dt_s = dt;
+  const field_alg::AccumulationCoreResult core_result =
+      field_alg::AccumulateStructureDamageTyped(typed_input);
+  const std::vector<double>& next = core_result.next;
+  const std::vector<double>& rate = core_result.rate;
+  g_bundle_context.last_damage_values = next;
+  g_bundle_context.last_damage_loop_iteration = loop_iteration;
+  const std::size_t critical_index = core_result.critical_index;
   const json model_evidence =
       json{{"source", "builtin.rule_based_mvp"},
            {"role", "structure_damage_accumulation"},
@@ -2252,6 +2335,12 @@ json AccumulateStructureDamage(const json& request) {
             {{"damage_current", current_damage.source_evidence},
              {"strain_next", strain.source_evidence},
              {"temperature_next", temperature.source_evidence}}},
+           {"accumulation_session",
+            {{"session_key", session_key},
+             {"loop_iteration_index", loop_iteration},
+             {"previous_session_max", previous_session_max},
+             {"next_session_max", MaxValueOrZero(g_bundle_context.last_damage_values)},
+             {"fallback_mode", "use_session_state_when_upstream_current_does_not_advance"}}},
            {"rate_statistics", FieldStatistics(rate)},
            {"max_rate_per_s", MaxValueOrZero(rate)},
            {"critical_node_index", critical_index},
@@ -2273,18 +2362,28 @@ json AccumulateTpsAblation(const json& request) {
                             {"field.ablation.current", "field.ablation"}, "ablation",
                             "reentry.tps_ablation_field.v1", "mesh.shell.surface",
                             heatflux.values.size());
-  const std::size_t count = std::min(heatflux.values.size(), current_ablation.values.size());
-  std::vector<double> next(count, 0.0);
-  std::vector<double> rate(count, 0.0);
+  const std::string session_key = AccumulationSessionKey(request, "ablation");
+  const int loop_iteration = RequestLoopIterationIndex(request);
+  ResetAccumulationSessionIfNeeded(session_key,
+                                   loop_iteration,
+                                   current_ablation.values,
+                                   g_bundle_context.ablation_session_key,
+                                   g_bundle_context.last_ablation_values,
+                                   g_bundle_context.last_ablation_loop_iteration);
+  const double previous_session_max = MaxValueOrZero(g_bundle_context.last_ablation_values);
   const double dt = RuntimeDeltaT(request, 0.05);
-  const double heatflux_scale = std::max(MaxAbsValue(heatflux.values), 1.0);
-  for (std::size_t i = 0; i < count; ++i) {
-    const double current = i < current_ablation.values.size() ? current_ablation.values[i] : 0.0;
-    const double heat_ratio = Clamp01(std::abs(heatflux.values[i]) / heatflux_scale);
-    rate[i] = 0.05 * heat_ratio;
-    next[i] = Clamp01(current + dt * rate[i]);
-  }
-  const std::size_t critical_index = ArgMaxValue(next);
+  field_alg::TpsAblationAccumulationInput typed_input;
+  typed_input.current_ablation = current_ablation.values;
+  typed_input.session_ablation = g_bundle_context.last_ablation_values;
+  typed_input.heatflux = heatflux.values;
+  typed_input.dt_s = dt;
+  const field_alg::AccumulationCoreResult core_result =
+      field_alg::AccumulateTpsAblationTyped(typed_input);
+  const std::vector<double>& next = core_result.next;
+  const std::vector<double>& rate = core_result.rate;
+  g_bundle_context.last_ablation_values = next;
+  g_bundle_context.last_ablation_loop_iteration = loop_iteration;
+  const std::size_t critical_index = core_result.critical_index;
   const json model_evidence =
       json{{"source", "builtin.rule_based_mvp"},
            {"role", "tps_ablation_accumulation"},
@@ -2296,6 +2395,12 @@ json AccumulateTpsAblation(const json& request) {
       json{{"source_fields",
             {{"ablation_current", current_ablation.source_evidence},
              {"heatflux_next", heatflux.source_evidence}}},
+           {"accumulation_session",
+            {{"session_key", session_key},
+             {"loop_iteration_index", loop_iteration},
+             {"previous_session_max", previous_session_max},
+             {"next_session_max", MaxValueOrZero(g_bundle_context.last_ablation_values)},
+             {"fallback_mode", "use_session_state_when_upstream_current_does_not_advance"}}},
            {"rate_statistics", FieldStatistics(rate)},
            {"max_rate_per_s", MaxValueOrZero(rate)},
            {"critical_node_index", critical_index},
@@ -2305,13 +2410,6 @@ json AccumulateTpsAblation(const json& request) {
   return WriteDerivedField(request, "ablation", "field.ablation.next",
                            "reentry.tps_ablation_field.v1", "mesh.shell.surface", next,
                            current_ablation.node_ids, model_evidence, extra);
-}
-
-double ThresholdForRisk(double observed_max_abs, double engineering_allowable) {
-  if (observed_max_abs <= 0.0 || !std::isfinite(observed_max_abs)) {
-    return engineering_allowable;
-  }
-  return std::min(engineering_allowable, std::max(observed_max_abs * 5.0, 1.0));
 }
 
 json QoiSnapshot(const json& request,
@@ -2360,42 +2458,24 @@ json ShellFailureDecision(const json& request) {
       LoadFieldFromUpstream(request, {"ablation"}, {"reentry.tps_ablation_field.v1"},
                             {"field.ablation"}, "ablation", "reentry.tps_ablation_field.v1",
                             "mesh.shell.surface", heatflux.values.size());
-  const double heatflux_max_abs = MaxAbsValue(heatflux.values);
-  const double pressure_max_abs = MaxAbsValue(pressure.values);
-  const double ablation_max = MaxValueOrZero(ablation.values);
-  const double heatflux_threshold = ThresholdForRisk(heatflux_max_abs, 2.0e6);
-  const double pressure_threshold = ThresholdForRisk(pressure_max_abs, 2.5e6);
-  const double heatflux_risk = Clamp01(heatflux_max_abs / std::max(heatflux_threshold, 1.0));
-  const double pressure_risk = Clamp01(pressure_max_abs / std::max(pressure_threshold, 1.0));
-  const double ablation_risk = Clamp01(ablation_max);
-  double risk = heatflux_risk;
-  std::string governing = "max_heatflux";
-  std::size_t critical_index = ArgMaxAbsValue(heatflux.values);
-  if (pressure_risk > risk) {
-    risk = pressure_risk;
-    governing = "max_pressure";
-    critical_index = ArgMaxAbsValue(pressure.values);
-  }
-  if (ablation_risk > risk) {
-    risk = ablation_risk;
-    governing = "max_ablation";
-    critical_index = ArgMaxValue(ablation.values);
-  }
-  const bool failed = risk >= 1.0;
+  FeOpReentryShellFailureDecisionAtomicV1Input typed_input{};
+  const field_alg::FailureDecisionCoreResult decision =
+      field_alg::EvaluateShellFailureTyped(
+          typed_input, heatflux.values, pressure.values, ablation.values);
   const int critical_node_id =
-      ablation.node_ids.empty() ? static_cast<int>(critical_index + 1)
-                                : ablation.node_ids[std::min(critical_index, ablation.node_ids.size() - 1)];
+      ablation.node_ids.empty() ? static_cast<int>(decision.critical_index + 1)
+                                : ablation.node_ids[std::min(decision.critical_index, ablation.node_ids.size() - 1)];
   return QoiSnapshot(
-      request, "qoi.shell_failure", "reentry.shell_failure_decision.v1", failed, risk,
-      governing, critical_node_id,
-      json{{"max_heatflux", heatflux_max_abs},
-           {"max_pressure", pressure_max_abs},
-           {"max_ablation", ablation_max},
-           {"heatflux_risk", heatflux_risk},
-           {"pressure_risk", pressure_risk},
-           {"ablation_risk", ablation_risk}},
-      json{{"heatflux_allowable", heatflux_threshold},
-           {"pressure_allowable", pressure_threshold},
+      request, "qoi.shell_failure", "reentry.shell_failure_decision.v1",
+      decision.failed, decision.risk, decision.governing_metric, critical_node_id,
+      json{{"max_heatflux", decision.primary_a},
+           {"max_pressure", decision.primary_b},
+           {"max_ablation", decision.primary_c},
+           {"heatflux_risk", decision.risk_a},
+           {"pressure_risk", decision.risk_b},
+           {"ablation_risk", decision.risk_c}},
+      json{{"heatflux_allowable", decision.threshold_a},
+           {"pressure_allowable", decision.threshold_b},
            {"ablation_failure", 1.0}},
       json{{"source", "builtin.rule_based_mvp"},
            {"role", "shell_failure_decision"},
@@ -2419,42 +2499,24 @@ json StructureFailureDecision(const json& request) {
       LoadFieldFromUpstream(request, {"damage"}, {"reentry.structure_damage_field.v1"},
                             {"field.damage"}, "damage", "reentry.structure_damage_field.v1",
                             "mesh.structure.full", strain.values.size());
-  const double strain_max_abs = MaxAbsValue(strain.values);
-  const double temperature_max = MaxValueOrZero(temperature.values);
-  const double damage_max = MaxValueOrZero(damage.values);
-  const double strain_threshold = ThresholdForRisk(strain_max_abs, 1.0e9);
-  const double temperature_threshold = ThresholdForRisk(temperature_max, 1600.0);
-  const double strain_risk = Clamp01(strain_max_abs / std::max(strain_threshold, 1.0));
-  const double temperature_risk = Clamp01(temperature_max / std::max(temperature_threshold, 1.0));
-  const double damage_risk = Clamp01(damage_max);
-  double risk = strain_risk;
-  std::string governing = "max_strain";
-  std::size_t critical_index = ArgMaxAbsValue(strain.values);
-  if (temperature_risk > risk) {
-    risk = temperature_risk;
-    governing = "max_temperature";
-    critical_index = ArgMaxValue(temperature.values);
-  }
-  if (damage_risk > risk) {
-    risk = damage_risk;
-    governing = "max_damage";
-    critical_index = ArgMaxValue(damage.values);
-  }
-  const bool failed = risk >= 1.0;
+  FeOpReentryStructureFailureDecisionAtomicV1Input typed_input{};
+  const field_alg::FailureDecisionCoreResult decision =
+      field_alg::EvaluateStructureFailureTyped(
+          typed_input, strain.values, temperature.values, damage.values);
   const int critical_node_id =
-      damage.node_ids.empty() ? static_cast<int>(critical_index + 1)
-                              : damage.node_ids[std::min(critical_index, damage.node_ids.size() - 1)];
+      damage.node_ids.empty() ? static_cast<int>(decision.critical_index + 1)
+                              : damage.node_ids[std::min(decision.critical_index, damage.node_ids.size() - 1)];
   return QoiSnapshot(
-      request, "qoi.structure_failure", "reentry.structure_failure_decision.v1", failed, risk,
-      governing, critical_node_id,
-      json{{"max_strain_abs", strain_max_abs},
-           {"max_temperature", temperature_max},
-           {"max_damage", damage_max},
-           {"strain_risk", strain_risk},
-           {"temperature_risk", temperature_risk},
-           {"damage_risk", damage_risk}},
-      json{{"strain_allowable", strain_threshold},
-           {"temperature_allowable", temperature_threshold},
+      request, "qoi.structure_failure", "reentry.structure_failure_decision.v1",
+      decision.failed, decision.risk, decision.governing_metric, critical_node_id,
+      json{{"max_strain_abs", decision.primary_a},
+           {"max_temperature", decision.primary_b},
+           {"max_damage", decision.primary_c},
+           {"strain_risk", decision.risk_a},
+           {"temperature_risk", decision.risk_b},
+           {"damage_risk", decision.risk_c}},
+      json{{"strain_allowable", decision.threshold_a},
+           {"temperature_allowable", decision.threshold_b},
            {"damage_failure", 1.0}},
       json{{"source", "builtin.rule_based_mvp"},
            {"role", "structure_failure_decision"},
@@ -2510,38 +2572,39 @@ json VehicleRemainingLifeEstimate(const json& request) {
   const double qoi_risk = Clamp01(MaxCollectedNumber(upstream, "risk", 0.0));
   const double ablation_max = MaxValueOrZero(ablation.values);
   const double damage_max = MaxValueOrZero(damage.values);
-  const double state_risk = std::max(Clamp01(ablation_max), Clamp01(damage_max));
-  const double governing_risk = std::max(qoi_risk, state_risk);
   const double max_rate = std::max(MaxCollectedNumber(upstream, "max_rate_per_s", 0.0), 1.0e-4);
-  const double raw_remaining_life_s = governing_risk >= 1.0 ? 0.0 : (1.0 - governing_risk) / max_rate;
-  double remaining_life_s = raw_remaining_life_s;
   const std::string run_id = request.value("run_id", std::string());
   const int loop_iteration =
       request.value("loop_iteration_index", 0);
   const double dt = RuntimeDeltaT(request, 0.05);
-  if (g_bundle_context.rul_run_id != run_id || loop_iteration == 0) {
+  const bool reset_session = g_bundle_context.rul_run_id != run_id || loop_iteration == 0;
+  if (reset_session) {
     g_bundle_context.rul_run_id = run_id;
     g_bundle_context.last_remaining_life_s = -1.0;
   }
-  if (g_bundle_context.last_remaining_life_s >= 0.0 && loop_iteration > 0) {
-    remaining_life_s = std::min(raw_remaining_life_s,
-                                std::max(0.0, g_bundle_context.last_remaining_life_s - dt));
-  }
-  g_bundle_context.last_remaining_life_s = remaining_life_s;
   const double now_s =
       FindOptionalNumberRecursive(RuntimeTimeEvidence(request), {"run_time_s", "source_time_s"}).value_or(0.0);
-  const double first_failure_time_s = remaining_life_s <= 0.0 ? now_s : now_s + remaining_life_s;
-  std::string governing = "qoi_risk";
-  if (state_risk >= qoi_risk) {
-    governing = damage_max >= ablation_max ? "structure_damage" : "tps_ablation";
-  }
+  field_alg::RemainingLifeCoreInput typed_input;
+  typed_input.qoi_risk = qoi_risk;
+  typed_input.ablation_max = ablation_max;
+  typed_input.damage_max = damage_max;
+  typed_input.max_rate_per_s = max_rate;
+  typed_input.previous_remaining_life_s = g_bundle_context.last_remaining_life_s;
+  typed_input.has_previous_remaining_life =
+      g_bundle_context.last_remaining_life_s >= 0.0 && loop_iteration > 0;
+  typed_input.reset_session = reset_session;
+  typed_input.dt_s = dt;
+  typed_input.now_s = now_s;
+  const field_alg::RemainingLifeCoreResult decision =
+      field_alg::EstimateRemainingLifeTyped(typed_input);
+  g_bundle_context.last_remaining_life_s = decision.remaining_life_s;
   return QoiSnapshot(
       request, "qoi.remaining_life", "reentry.vehicle_remaining_life_estimate.v1",
-      remaining_life_s <= 0.0, governing_risk, governing, 0,
-      json{{"remaining_life_s", remaining_life_s},
-           {"raw_remaining_life_s", raw_remaining_life_s},
-           {"first_failure_time_s", first_failure_time_s},
-           {"governing_risk", governing_risk},
+      decision.failed, decision.risk, decision.governing_metric, 0,
+      json{{"remaining_life_s", decision.remaining_life_s},
+           {"raw_remaining_life_s", decision.raw_remaining_life_s},
+           {"first_failure_time_s", decision.first_failure_time_s},
+           {"governing_risk", decision.risk},
            {"qoi_risk", qoi_risk},
            {"max_ablation", ablation_max},
            {"max_damage", damage_max},
@@ -2554,6 +2617,58 @@ json VehicleRemainingLifeEstimate(const json& request) {
            {"source_fields",
             {{"ablation", ablation.source_evidence},
              {"damage", damage.source_evidence}}}});
+}
+
+json VehicleRemainingLifeField(const json& request) {
+  FieldTensorData damage =
+      LoadFieldFromUpstream(request, {"damage"}, {"reentry.structure_damage_field.v1"},
+                            {"field.damage.next", "field.damage"}, "damage",
+                            "reentry.structure_damage_field.v1", "mesh.structure.full",
+                            24385);
+  FieldTensorData ablation =
+      LoadFieldFromUpstream(request, {"ablation"}, {"reentry.tps_ablation_field.v1"},
+                            {"field.ablation.next", "field.ablation"}, "ablation",
+                            "reentry.tps_ablation_field.v1", "mesh.shell.surface", 9006);
+  const json upstream = PayloadUpstream(request);
+  const double qoi_risk = Clamp01(MaxCollectedNumber(upstream, "risk", 0.0));
+  const double ablation_risk = Clamp01(MaxValueOrZero(ablation.values));
+  const double global_risk_floor = std::max(qoi_risk, ablation_risk);
+  const double max_rate = std::max(MaxCollectedNumber(upstream, "max_rate_per_s", 0.0), 1.0e-4);
+
+  FeOpReentryVehicleRemainingLifeEstimatorAtomicV1Input typed_input{};
+  const std::vector<double> rul_values =
+      field_alg::EstimateRemainingLifeFieldTyped(
+          typed_input, damage.values, global_risk_floor, max_rate);
+
+  std::size_t critical_index = 0;
+  if (!rul_values.empty()) {
+    for (std::size_t i = 1; i < rul_values.size(); ++i) {
+      if (rul_values[i] < rul_values[critical_index]) {
+        critical_index = i;
+      }
+    }
+  }
+  const json model_evidence =
+      json{{"source", "builtin.rule_based_mvp"},
+           {"role", "vehicle_remaining_life_field_estimator"},
+           {"note", "Field-valued RUL estimate derived from current damage/ablation risk and accumulated rate evidence"},
+           {"equation", "rul_field_i=max(0,(1-max(qoi_risk,ablation_risk,damage_i))/max_rate_per_s)"},
+           {"max_rate_per_s", max_rate},
+           {"runtime_time", RuntimeTimeEvidence(request)}};
+  const json extra =
+      json{{"source_fields",
+            {{"damage", damage.source_evidence},
+             {"ablation", ablation.source_evidence}}},
+           {"qoi_risk", qoi_risk},
+           {"ablation_risk", ablation_risk},
+           {"global_risk_floor", global_risk_floor},
+           {"critical_node_index", critical_index},
+           {"critical_node_id", damage.node_ids.empty()
+                                    ? static_cast<int>(critical_index + 1)
+                                    : damage.node_ids[std::min(critical_index, damage.node_ids.size() - 1)]}};
+  return WriteDerivedField(request, "rul", "field.rul",
+                           "reentry.remaining_life_field.v1", "mesh.structure.full",
+                           rul_values, damage.node_ids, model_evidence, extra);
 }
 
 json BallisticObservation(const json& request) {
@@ -2705,10 +2820,14 @@ json OnlineMeasurementSource(const json& request) {
   const std::vector<json> samples =
       LoadReplaySamplesFromResource(request, replay_path, replay_metadata);
   const double runtime_time_s =
-      FindOptionalNumberRecursive(RuntimeTimeEvidence(request), {"run_time_s", "source_time_s"})
+      FindOptionalNumberRecursive(RuntimeTimeEvidence(request), {"source_time_s", "run_time_s"})
           .value_or(0.0);
   const int frame_index = std::max(0, request.value("loop_iteration_index", 0));
   const json sample = InterpolateReplaySample(samples, runtime_time_s);
+  const double replay_first_time_s = samples.front().value("time", 0.0);
+  const double replay_last_time_s = samples.back().value("time", replay_first_time_s);
+  const bool input_exhausted = runtime_time_s > replay_last_time_s + 1.0e-9;
+  const std::string input_status = input_exhausted ? "input_exhausted" : "ok";
   const double time_s = sample.value("time", runtime_time_s);
   const double altitude_m = sample.value("h", 0.0);
   const double mach = sample.value("ma", 0.0);
@@ -2757,6 +2876,8 @@ json OnlineMeasurementSource(const json& request) {
               {"sensor_count", values.size()},
               {"frame_index", frame_index},
               {"sample_time_s", time_s},
+              {"input_status", input_status},
+              {"input_exhausted", input_exhausted},
               {"source_operator_id", NodeString(request, "operator_id")},
               {"model_evidence",
                {{"source", "database_replay_derived_sensor_observation"},
@@ -2764,6 +2885,11 @@ json OnlineMeasurementSource(const json& request) {
                 {"dataset_resource_id", "dataset.trajectory.replay.primary"},
                 {"replay_ref", PathText(replay_path)},
                 {"trajectory_id", replay_metadata.value("trajectory_id", std::string())},
+                {"input_status", input_status},
+                {"input_exhausted", input_exhausted},
+                {"replay_sample_count", samples.size()},
+                {"replay_time_span_s", {{"first", replay_first_time_s},
+                                         {"last", replay_last_time_s}}},
                 {"runtime_time", RuntimeTimeEvidence(request)},
                 {"selected_sample", sample},
                 {"measurement_noise", {{"kind", "deterministic_relative"},
@@ -2950,17 +3076,21 @@ std::vector<double> BuildCompositePriorState(const json& upstream,
   state.push_back(FindOptionalNumberRecursive(upstream, {"alpha", "alpha_deg"}).value_or(0.0));
   state.push_back(FindOptionalNumberRecursive(upstream, {"q", "dynamic_pressure"}).value_or(0.0));
   AppendCoefficients(state, layout, "pressure",
-                     FindDoubleArrayByKeysRecursive(
-                         upstream, {"state.pressure.next", "state.pressure", "pressure_coefficients"}));
+                     FindCoefficientsForFieldRecursive(
+                         upstream, "pressure",
+                         {"state.pressure.next", "state.pressure", "pressure_coefficients"}));
   AppendCoefficients(state, layout, "heatflux",
-                     FindDoubleArrayByKeysRecursive(
-                         upstream, {"state.heatflux.next", "state.heatflux", "heatflux_coefficients"}));
+                     FindCoefficientsForFieldRecursive(
+                         upstream, "heatflux",
+                         {"state.heatflux.next", "state.heatflux", "heatflux_coefficients"}));
   AppendCoefficients(state, layout, "strain",
-                     FindDoubleArrayByKeysRecursive(
-                         upstream, {"state.strain.next", "state.strain", "strain_coefficients"}));
+                     FindCoefficientsForFieldRecursive(
+                         upstream, "strain",
+                         {"state.strain.next", "state.strain", "strain_coefficients"}));
   AppendCoefficients(state, layout, "temperature",
-                     FindDoubleArrayByKeysRecursive(
-                         upstream, {"state.temperature.next", "state.temperature", "temperature_coefficients"}));
+                     FindCoefficientsForFieldRecursive(
+                         upstream, "temperature",
+                         {"state.temperature.next", "state.temperature", "temperature_coefficients"}));
   return state;
 }
 
@@ -3017,15 +3147,18 @@ json ParticleFilterUpdate(const json& request) {
       FindOptionalNumberRecursive(request, {"min_sample_count", "particle_count"}).value_or(128.0));
   const unsigned int seed = static_cast<unsigned int>(
       std::max(1.0, FindOptionalNumberRecursive(request, {"seed"}).value_or(20260613.0)));
-  const LocalPfResult pf_result = g_bundle_context.pf_session.Update(
-      prior_state,
-      actual_observation,
-      observation_sigma,
+  field_alg::ParticleFilterCoreInput typed_input;
+  typed_input.prior_state = prior_state;
+  typed_input.actual_observation = actual_observation;
+  typed_input.observation_sigma = observation_sigma;
+  typed_input.observation_model =
       [&layout](const std::vector<double>& state) {
         return ObservationFromCompositeState(state, layout);
-      },
-      requested_particles,
-      seed);
+      };
+  typed_input.requested_particle_count = requested_particles;
+  typed_input.seed = seed;
+  const field_alg::LocalPfResult pf_result =
+      g_bundle_context.pf_session.Update(typed_input);
   const std::vector<double>& posterior_state =
       pf_result.posterior_state.empty() ? prior_state : pf_result.posterior_state;
   const json components = CompositeStateComponents(posterior_state, layout);
@@ -3157,6 +3290,7 @@ json ExecuteOperator(const json& request) {
     outputs["qoi.structure_failure"] = StructureFailureDecision(request);
   } else if (operator_id == "reentry.vehicle_remaining_life_estimator.atomic.v1") {
     outputs["qoi.remaining_life"] = VehicleRemainingLifeEstimate(request);
+    outputs["field.rul"] = VehicleRemainingLifeField(request);
   } else {
     throw std::runtime_error("unsupported field operator: " + operator_id);
   }

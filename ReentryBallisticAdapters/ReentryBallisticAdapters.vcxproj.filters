@@ -5,10 +5,22 @@
       <UniqueIdentifier>{5BB5773F-3712-4DF2-A4C8-D7E46D61BB33}</UniqueIdentifier>
       <Extensions>cpp;c;cc;cxx</Extensions>
     </Filter>
+    <Filter Include="Header Files">
+      <UniqueIdentifier>{A8F83A78-58B2-4B1C-8E53-6876B84E2BC7}</UniqueIdentifier>
+      <Extensions>h;hpp;hxx</Extensions>
+    </Filter>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="ReentryBallisticAdapters.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\algorithms\ReentryBallisticTransitionAlgorithm.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\src\algorithms\ReentryBallisticTransitionAlgorithm.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
   </ItemGroup>
 </Project>

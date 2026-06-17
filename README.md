@@ -46,3 +46,22 @@ Build:
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build_reentry_operators.ps1 -Configuration Release -Platform x64
 ```
+
+The build script runs PDK TypedDTO codegen before MSBuild and passes
+`FlightEnvTypedDtoRoot` to the Visual Studio projects. By default generated DTO files
+are written under:
+
+```text
+..\_local_artifacts\platform-pdk\codegen\reentry_vehicle\dev
+```
+
+Typed algorithm cores live under `src/algorithms`. Those files consume generated C ABI
+DTO headers and must not include JSON libraries. Adapter wrappers may still parse JSON
+for lifecycle envelopes, initialization, resource bindings, and evidence.
+
+Current Phase 2 TypedDTO trial:
+
+- `reentry.ballistic_transition.atomic.v1`
+  - adapter wrapper: `ReentryBallisticAdapters/ReentryBallisticAdapters.cpp`
+  - typed core: `src/algorithms/ReentryBallisticTransitionAlgorithm.*`
+  - typed DTO: `FeFrameReentryBallisticStateV1`

@@ -81,7 +81,7 @@
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
       <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>$(MSBuildThisFileDirectory)..\..\flightenv-trajectory\include;$(FlightEnvSharedDepsRoot)\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(MSBuildThisFileDirectory)..\src\algorithms;$(FlightEnvTypedDtoRoot)\include\flightenv_typed_dto;$(MSBuildThisFileDirectory)..\..\flightenv-trajectory\include;$(FlightEnvSharedDepsRoot)\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <AdditionalLibraryDirectories>$(FlightEnvDepsWorkspaceRoot)\$(Platform)\$(Configuration);$(FlightEnvSharedDepsRoot)\lib\legacy_blas_lapack;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
@@ -121,6 +121,10 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="ReentryBallisticAdapters.cpp" />
+    <ClCompile Include="..\src\algorithms\ReentryBallisticTransitionAlgorithm.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\src\algorithms\ReentryBallisticTransitionAlgorithm.hpp" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\flightenv-trajectory\FlightEnvTrajectory\FlightEnvTrajectory.vcxproj">
