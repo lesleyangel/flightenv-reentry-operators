@@ -81,7 +81,7 @@
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
       <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;NOMINMAX;REENTRY_FIELD_OPERATORS_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>$(MSBuildThisFileDirectory)..\src\algorithms;$(FlightEnvTypedDtoRoot)\include\flightenv_typed_dto;$(MSBuildThisFileDirectory)..\..\flightenv-platform-pdk\include;$(FlightEnvSharedDepsRoot)\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(MSBuildThisFileDirectory)..\src\algorithms;$(MSBuildThisFileDirectory)..\src\adapter;$(FlightEnvTypedDtoRoot)\include\flightenv_typed_dto;$(MSBuildThisFileDirectory)..\..\flightenv-platform-pdk\include;$(FlightEnvSharedDepsRoot)\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)'=='Debug'">
@@ -98,7 +98,11 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="..\src\algorithms\ReentryFieldOperatorAlgorithms.cpp" />
+    <ClCompile Include="..\src\adapter\ReentryFieldTypedInputBridge.cpp" />
     <ClCompile Include="ReentryFieldOperators.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\src\adapter\ReentryFieldTypedInputBridge.hpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets" />

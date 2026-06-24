@@ -1,9 +1,11 @@
 #include "FlightEnvPlatform/Adapter/AdapterAbi.hpp"
+#include "ReentryFieldTypedInputBridge.hpp"
 #include "ReentryFieldOperatorAlgorithms.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstring>
 #include <cstdlib>
 #include <chrono>
 #include <cstdint>
@@ -190,6 +192,13 @@ struct AdapterHandle {
   bool initialized = false;
 };
 
+using TypedInputContext = flightenv::reentry::adapter::TypedInputContext;
+
+json LifecycleResult(AdapterHandle* handle,
+                     const json& request,
+                     const std::string& event,
+                     const TypedInputContext* typed_inputs = nullptr);
+
 std::string UtcNow() {
   const auto now = std::chrono::system_clock::now();
   const std::time_t t = std::chrono::system_clock::to_time_t(now);
@@ -242,6 +251,20 @@ int WriteResponse(const json& response, char* buffer, std::uint64_t* size) {
   buffer[required] = '\0';
   *size = required;
   return static_cast<int>(flightenv::platform::AdapterAbiStatus::Ok);
+}
+
+char* DuplicateCString(const std::string& text) {
+  char* out = new char[text.size() + 1];
+  std::memcpy(out, text.c_str(), text.size() + 1);
+  return out;
+}
+
+std::string CompactJsonText(const json& value) {
+  return value.dump(-1, ' ', false, json::error_handler_t::replace);
+}
+
+FeStringRef StringLiteralRef(const char* text) {
+  return FeStringRef{text, static_cast<std::uint64_t>(std::strlen(text))};
 }
 
 json ParseRequest(const char* request_json) {
@@ -1386,6 +1409,43 @@ json PayloadUpstream(const json& request) {
   return request.at("payload").value("upstream", json::object());
 }
 
+std::vector<double> TypedFieldCoefficients(const TypedInputContext* context,
+                                           const std::string& field_name,
+                                           const std::vector<std::string>& accepted_ports,
+                                           std::string* source_key) {
+  return flightenv::reentry::adapter::FieldCoefficients(
+      context,
+      field_name,
+      accepted_ports,
+      [](const std::string& name) { return CoefficientCountForField(name); },
+      source_key);
+}
+
+std::vector<double> TypedObservationValues(const TypedInputContext* context,
+                                           const std::vector<std::string>& accepted_ports) {
+  return flightenv::reentry::adapter::ObservationValues(context, accepted_ports);
+}
+
+std::optional<std::array<double, 5>> TypedBallisticState(
+    const TypedInputContext* context,
+    const std::vector<std::string>& accepted_ports = {
+        "state.next",
+        "state.ballistic.next",
+        "state.current",
+        "state.ballistic",
+        "state.posterior",
+        "state.prior"}) {
+  return flightenv::reentry::adapter::BallisticState(context, accepted_ports);
+}
+
+json TypedInputEvidence(const TypedInputContext& context) {
+  const auto snapshot = flightenv::reentry::adapter::Evidence(context);
+  return json{{"decoded_count", snapshot.decoded_ports.size()},
+              {"decoded_ports", snapshot.decoded_ports},
+              {"consumed_count", snapshot.consumed_ports.size()},
+              {"consumed_ports", snapshot.consumed_ports}};
+}
+
 std::string StripChunkSuffix(std::string value) {
   const std::size_t pos = value.find(".chunk_");
   if (pos != std::string::npos) {
@@ -1455,13 +1515,17 @@ std::string ObservationModelNameForField(const std::string& field_name) {
 }
 
 std::vector<double> TrajectoryFeaturesForBpnn(const json& request,
-                                              const LegacyBpnnModel& model) {
+                                              const LegacyBpnnModel& model,
+                                              const TypedInputContext* typed_inputs = nullptr) {
   if (model.input_dim() != 3) {
     std::ostringstream os;
     os << "BPNN model '" << model.model_name
        << "' requires non-trajectory input_dim=" << model.input_dim()
        << "; this operator currently expects h/ma/alpha only for relation prediction";
     throw std::runtime_error(os.str());
+  }
+  if (auto typed_state = TypedBallisticState(typed_inputs)) {
+    return {(*typed_state)[1], (*typed_state)[2], (*typed_state)[3]};
   }
   const json upstream = PayloadUpstream(request);
   const double altitude_m =
@@ -1491,10 +1555,11 @@ struct PredictionResult {
 };
 
 PredictionResult PredictRelationCoefficients(const json& request,
-                                             const std::string& field_name) {
+                                             const std::string& field_name,
+                                             const TypedInputContext* typed_inputs = nullptr) {
   const std::string model_name = PredictorModelNameForField(field_name);
   const LegacyBpnnModel& model = RequireBpnnModel(model_name);
-  const std::vector<double> input = TrajectoryFeaturesForBpnn(request, model);
+  const std::vector<double> input = TrajectoryFeaturesForBpnn(request, model, typed_inputs);
   const std::size_t expected =
       static_cast<std::size_t>(CoefficientCountForField(field_name));
   field_alg::FieldCoefficientPredictionCoreInput typed_input;
@@ -1570,13 +1635,32 @@ json SensorObservation(const json& request,
                        const std::string& field_name,
                        const std::string& input_port,
                        const std::string& output_port,
-                       const std::string& contract_id) {
-  std::vector<double> coefficients = FindCoefficientsForFieldRecursive(
-      PayloadUpstream(request), field_name, {input_port, field_name + "_coefficients"});
+                       const std::string& contract_id,
+                       const TypedInputContext* typed_inputs = nullptr) {
+  const std::vector<std::string> accepted_ports = {
+      input_port,
+      "state." + field_name + ".next",
+      "state." + field_name,
+      "state." + field_name + ".coef",
+      "state.posterior",
+      field_name + "_coefficients"};
+  std::string typed_source;
+  std::vector<double> coefficients =
+      TypedFieldCoefficients(typed_inputs, field_name, accepted_ports, &typed_source);
   json coefficient_source_evidence = json{{"source", "upstream"},
                                           {"input_port", input_port}};
+  if (!coefficients.empty()) {
+    coefficient_source_evidence =
+        json{{"source", "typed_input_buffer"},
+             {"input_port", input_port},
+             {"typed_source", typed_source}};
+  }
   if (coefficients.empty()) {
-    PredictionResult predicted = PredictRelationCoefficients(request, field_name);
+    coefficients = FindCoefficientsForFieldRecursive(
+        PayloadUpstream(request), field_name, {input_port, field_name + "_coefficients"});
+  }
+  if (coefficients.empty()) {
+    PredictionResult predicted = PredictRelationCoefficients(request, field_name, typed_inputs);
     coefficients = std::move(predicted.values);
     coefficient_source_evidence = predicted.evidence;
   }
@@ -1643,7 +1727,8 @@ json ReconstructField(const json& request,
                       const std::string& field_name,
                       const std::string& input_port,
                       const std::string& output_port,
-                      const std::string& contract_id) {
+                      const std::string& contract_id,
+                      const TypedInputContext* typed_inputs = nullptr) {
   const PodModel& model = RequirePodModel(field_name);
   const json upstream = PayloadUpstream(request);
   std::string coefficient_source = input_port;
@@ -1656,7 +1741,12 @@ json ReconstructField(const json& request,
       "state." + field_name,
       "state.posterior",
       field_name + "_coefficients"};
-  if (auto current = FindCoefficientsForFieldInCurrentDependencies(
+  if (auto typed = TypedFieldCoefficients(
+          typed_inputs, field_name, accepted_ports, &source_node);
+      !typed.empty()) {
+    coefficients = std::move(typed);
+    coefficient_source = source_node;
+  } else if (auto current = FindCoefficientsForFieldInCurrentDependencies(
           upstream, field_name, accepted_ports, &source_node);
       !current.empty()) {
     coefficients = std::move(current);
@@ -1681,8 +1771,15 @@ json ReconstructField(const json& request,
   json source_model_evidence = json{{"source", "upstream"},
                                     {"input_port", coefficient_source},
                                     {"source_node", source_node}};
+  if (coefficient_source.find("@typed-buffer") != std::string::npos) {
+    source_model_evidence =
+        json{{"source", "typed_input_buffer"},
+             {"input_port", input_port},
+             {"source_node", source_node},
+             {"typed_source", coefficient_source}};
+  }
   if (coefficients.empty()) {
-    PredictionResult predicted = PredictRelationCoefficients(request, field_name);
+    PredictionResult predicted = PredictRelationCoefficients(request, field_name, typed_inputs);
     coefficients = std::move(predicted.values);
     source_model_evidence = predicted.evidence;
   }
@@ -1793,26 +1890,44 @@ double Clamp01(double value) {
   return std::clamp(value, 0.0, 1.0);
 }
 
+double PositiveFiniteOr(double value, double fallback) {
+  return std::isfinite(value) && value > 0.0 ? value : fallback;
+}
+
+std::optional<double> OptionalPositiveNumber(const json& value, const char* key) {
+  if (!value.is_object() || !value.contains(key) || !value.at(key).is_number()) {
+    return std::nullopt;
+  }
+  const double number = value.at(key).get<double>();
+  if (!std::isfinite(number) || number <= 0.0) {
+    return std::nullopt;
+  }
+  return number;
+}
+
 double RuntimeDeltaT(const json& request, double fallback) {
   if (request.contains("node") && request.at("node").is_object()) {
     const json& node = request.at("node");
     if (node.contains("runtime_time") && node.at("runtime_time").is_object()) {
       const json& runtime_time = node.at("runtime_time");
-      if (runtime_time.contains("delta_t_s") && runtime_time.at("delta_t_s").is_number()) {
-        return runtime_time.at("delta_t_s").get<double>();
+      if (const auto effective = OptionalPositiveNumber(runtime_time, "effective_delta_t_s")) {
+        return *effective;
+      }
+      if (const auto delta = OptionalPositiveNumber(runtime_time, "delta_t_s")) {
+        return *delta;
       }
     }
     if (node.contains("time_policy") && node.at("time_policy").is_object()) {
       const json& time_policy = node.at("time_policy");
-      if (time_policy.contains("fixed_dt_s") && time_policy.at("fixed_dt_s").is_number()) {
-        return time_policy.at("fixed_dt_s").get<double>();
+      if (const auto fixed = OptionalPositiveNumber(time_policy, "fixed_dt_s")) {
+        return *fixed;
       }
-      if (time_policy.contains("sample_period_s") && time_policy.at("sample_period_s").is_number()) {
-        return time_policy.at("sample_period_s").get<double>();
+      if (const auto sample = OptionalPositiveNumber(time_policy, "sample_period_s")) {
+        return *sample;
       }
     }
   }
-  return fallback;
+  return PositiveFiniteOr(fallback, 0.0);
 }
 
 json RuntimeTimeEvidence(const json& request) {
@@ -1821,6 +1936,34 @@ json RuntimeTimeEvidence(const json& request) {
     return request.at("node").at("runtime_time");
   }
   return json::object();
+}
+
+json RuntimeIntegrationEvidence(const json& request, double effective_dt_s) {
+  const json runtime_time = RuntimeTimeEvidence(request);
+  json evidence = json{{"effective_delta_t_s", effective_dt_s},
+                       {"runtime_time", runtime_time}};
+  if (runtime_time.is_object()) {
+    for (const char* key : {"delta_t_s",
+                            "output_period_s",
+                            "public_output_time_s",
+                            "next_due_time_s"}) {
+      if (runtime_time.contains(key) && runtime_time.at(key).is_number()) {
+        evidence[key] = runtime_time.at(key);
+      }
+    }
+    for (const char* key : {"held", "dispatch_reason"}) {
+      if (runtime_time.contains(key)) {
+        evidence[key] = runtime_time.at(key);
+      }
+    }
+    if (runtime_time.contains("output_time_point") && runtime_time.at("output_time_point").is_object()) {
+      evidence["output_time_point"] = runtime_time.at("output_time_point");
+    }
+    if (runtime_time.contains("public_tick") && runtime_time.at("public_tick").is_object()) {
+      evidence["public_tick"] = runtime_time.at("public_tick");
+    }
+  }
+  return evidence;
 }
 
 double MaxValueOrZero(const std::vector<double>& values) {
@@ -2329,6 +2472,7 @@ json AccumulateStructureDamage(const json& request) {
            {"note", "Replaceable MVP damage law until the calibrated damage model is migrated"},
            {"equation", "damage_next=clamp01(damage_current+dt*(0.04*strain_ratio+0.03*temperature_ratio))"},
            {"dt_s", dt},
+           {"time_integration", RuntimeIntegrationEvidence(request, dt)},
            {"runtime_time", RuntimeTimeEvidence(request)}};
   const json extra =
       json{{"source_fields",
@@ -2390,6 +2534,7 @@ json AccumulateTpsAblation(const json& request) {
            {"note", "Replaceable MVP ablation law until the calibrated TPS model is migrated"},
            {"equation", "ablation_next=clamp01(ablation_current+dt*0.05*heatflux_ratio)"},
            {"dt_s", dt},
+           {"time_integration", RuntimeIntegrationEvidence(request, dt)},
            {"runtime_time", RuntimeTimeEvidence(request)}};
   const json extra =
       json{{"source_fields",
@@ -2613,6 +2758,8 @@ json VehicleRemainingLifeEstimate(const json& request) {
       json{{"source", "builtin.rule_based_mvp"},
            {"role", "vehicle_remaining_life_estimator"},
            {"monotonic_session", "remaining_life_non_increasing_within_same_run"},
+           {"dt_s", dt},
+           {"time_integration", RuntimeIntegrationEvidence(request, dt)},
            {"runtime_time", RuntimeTimeEvidence(request)},
            {"source_fields",
             {{"ablation", ablation.source_evidence},
@@ -2654,6 +2801,7 @@ json VehicleRemainingLifeField(const json& request) {
            {"note", "Field-valued RUL estimate derived from current damage/ablation risk and accumulated rate evidence"},
            {"equation", "rul_field_i=max(0,(1-max(qoi_risk,ablation_risk,damage_i))/max_rate_per_s)"},
            {"max_rate_per_s", max_rate},
+           {"materialization", RuntimeIntegrationEvidence(request, RuntimeDeltaT(request, 0.05))},
            {"runtime_time", RuntimeTimeEvidence(request)}};
   const json extra =
       json{{"source_fields",
@@ -3067,30 +3215,50 @@ json CompositeStateComponents(const std::vector<double>& state,
 }
 
 std::vector<double> BuildCompositePriorState(const json& upstream,
-                                             CompositePfLayout& layout) {
+                                             CompositePfLayout& layout,
+                                             const TypedInputContext* typed_inputs = nullptr) {
   std::vector<double> state;
   state.reserve(32);
-  state.push_back(FindOptionalNumberRecursive(upstream, {"time", "time_s"}).value_or(0.0));
-  state.push_back(FindOptionalNumberRecursive(upstream, {"h", "altitude_m", "height_m"}).value_or(0.0));
-  state.push_back(FindOptionalNumberRecursive(upstream, {"ma", "mach", "Mach"}).value_or(0.0));
-  state.push_back(FindOptionalNumberRecursive(upstream, {"alpha", "alpha_deg"}).value_or(0.0));
-  state.push_back(FindOptionalNumberRecursive(upstream, {"q", "dynamic_pressure"}).value_or(0.0));
+  if (auto typed_state = TypedBallisticState(typed_inputs)) {
+    state.insert(state.end(), typed_state->begin(), typed_state->end());
+  } else {
+    state.push_back(FindOptionalNumberRecursive(upstream, {"time", "time_s"}).value_or(0.0));
+    state.push_back(FindOptionalNumberRecursive(upstream, {"h", "altitude_m", "height_m"}).value_or(0.0));
+    state.push_back(FindOptionalNumberRecursive(upstream, {"ma", "mach", "Mach"}).value_or(0.0));
+    state.push_back(FindOptionalNumberRecursive(upstream, {"alpha", "alpha_deg"}).value_or(0.0));
+    state.push_back(FindOptionalNumberRecursive(upstream, {"q", "dynamic_pressure"}).value_or(0.0));
+  }
+  std::string source_key;
+  auto coefficients_for = [&](const std::string& field_name,
+                              const std::vector<std::string>& ports,
+                              const std::vector<std::string>& json_keys) {
+    std::vector<double> values =
+        TypedFieldCoefficients(typed_inputs, field_name, ports, &source_key);
+    if (!values.empty()) {
+      return values;
+    }
+    return FindCoefficientsForFieldRecursive(upstream, field_name, json_keys);
+  };
   AppendCoefficients(state, layout, "pressure",
-                     FindCoefficientsForFieldRecursive(
-                         upstream, "pressure",
-                         {"state.pressure.next", "state.pressure", "pressure_coefficients"}));
+                     coefficients_for("pressure",
+                                      {"state.pressure.next", "state.pressure", "state.pressure.coef",
+                                       "state.posterior", "state.prior"},
+                                      {"state.pressure.next", "state.pressure", "pressure_coefficients"}));
   AppendCoefficients(state, layout, "heatflux",
-                     FindCoefficientsForFieldRecursive(
-                         upstream, "heatflux",
-                         {"state.heatflux.next", "state.heatflux", "heatflux_coefficients"}));
+                     coefficients_for("heatflux",
+                                      {"state.heatflux.next", "state.heatflux", "state.heatflux.coef",
+                                       "state.posterior", "state.prior"},
+                                      {"state.heatflux.next", "state.heatflux", "heatflux_coefficients"}));
   AppendCoefficients(state, layout, "strain",
-                     FindCoefficientsForFieldRecursive(
-                         upstream, "strain",
-                         {"state.strain.next", "state.strain", "strain_coefficients"}));
+                     coefficients_for("strain",
+                                      {"state.strain.next", "state.strain", "state.strain.coef",
+                                       "state.posterior", "state.prior"},
+                                      {"state.strain.next", "state.strain", "strain_coefficients"}));
   AppendCoefficients(state, layout, "temperature",
-                     FindCoefficientsForFieldRecursive(
-                         upstream, "temperature",
-                         {"state.temperature.next", "state.temperature", "temperature_coefficients"}));
+                     coefficients_for("temperature",
+                                      {"state.temperature.next", "state.temperature", "state.temperature.coef",
+                                       "state.posterior", "state.prior"},
+                                      {"state.temperature.next", "state.temperature", "temperature_coefficients"}));
   return state;
 }
 
@@ -3115,25 +3283,38 @@ int CountFrameContracts(const json& value, const std::string& frame_contract, in
   return count;
 }
 
-json ParticleFilterUpdate(const json& request) {
+json ParticleFilterUpdate(const json& request,
+                          const TypedInputContext* typed_inputs = nullptr) {
   const json upstream = PayloadUpstream(request);
   CompositePfLayout layout;
-  const std::vector<double> prior_state = BuildCompositePriorState(upstream, layout);
-  std::vector<double> predicted_observation;
-  CollectObservationValuesRecursive(upstream,
-                                    {"observation.ballistic",
-                                     "observation.pressure",
-                                     "observation.heatflux",
-                                     "observation.strain",
-                                     "observation.temperature"},
-                                    predicted_observation);
-  std::vector<double> actual_observation;
-  CollectObservationValuesRecursive(upstream,
-                                    {"observation.actual",
-                                     "sensor.actual",
-                                     "sensor.measurement"},
-                                    actual_observation);
+  const std::vector<double> prior_state =
+      BuildCompositePriorState(upstream, layout, typed_inputs);
+  const std::vector<std::string> predicted_ports = {
+      "observation.ballistic",
+      "observation.pressure",
+      "observation.heatflux",
+      "observation.strain",
+      "observation.temperature"};
+  std::vector<double> predicted_observation =
+      TypedObservationValues(typed_inputs, predicted_ports);
+  const bool predicted_from_typed = !predicted_observation.empty();
+  if (predicted_observation.empty()) {
+    CollectObservationValuesRecursive(upstream, predicted_ports, predicted_observation);
+  }
+  const std::vector<std::string> actual_ports = {
+      "observation.actual",
+      "sensor.actual",
+      "sensor.measurement"};
+  std::vector<double> actual_observation =
+      TypedObservationValues(typed_inputs, actual_ports);
+  const bool actual_from_typed = !actual_observation.empty();
+  if (actual_observation.empty()) {
+    CollectObservationValuesRecursive(upstream, actual_ports, actual_observation);
+  }
   std::string actual_source = "upstream_actual_observation";
+  if (actual_from_typed) {
+    actual_source = "typed_input_observation";
+  }
   if (actual_observation.empty()) {
     actual_observation = predicted_observation;
     actual_source = "predicted_observation_as_actual_fallback";
@@ -3162,7 +3343,9 @@ json ParticleFilterUpdate(const json& request) {
   const std::vector<double>& posterior_state =
       pf_result.posterior_state.empty() ? prior_state : pf_result.posterior_state;
   const json components = CompositeStateComponents(posterior_state, layout);
-  const int observation_count = CountFrameContracts(upstream, "ObservationSnapshot.v1");
+  const int observation_count =
+      CountFrameContracts(upstream, "ObservationSnapshot.v1") +
+      static_cast<int>(predicted_from_typed ? predicted_ports.size() : 0);
   const double normalized_ess =
       pf_result.diagnostics.particle_count <= 0
           ? 0.0
@@ -3209,28 +3392,487 @@ json ParticleFilterUpdate(const json& request) {
                 {"role", "filter_update"},
                 {"note", "Stateful particle filter session migrated from runtime-private SimplePF semantics without cross-repo source dependency"},
                 {"upstream_hash", Digest64(upstream)},
+                {"typed_input",
+                 typed_inputs != nullptr ? TypedInputEvidence(*typed_inputs) : json::object()},
                 {"runtime_time", RuntimeTimeEvidence(request)}}},
               {"asset_evidence", {{"resource_refs", ResourceRefs(request)},
                                    {"resource_hash", Digest64(request.value("resource_locks", json::object()))}}},
               {"source_operator_id", NodeString(request, "operator_id")}};
 }
 
-json ExecuteOperator(const json& request) {
+double RuntimeOutputTimeS(const json& request) {
+  return FindOptionalNumberRecursive(RuntimeTimeEvidence(request),
+                                     {"public_output_time_s", "source_time_s", "run_time_s", "time_s"})
+      .value_or(static_cast<double>(request.value("loop_iteration_index", 0)));
+}
+
+FeFrameHeader TypedFrameHeader(const char* schema_id,
+                               const char* contract_id,
+                               const json& request) {
+  FeFrameHeader header{};
+  header.schema_id = StringLiteralRef(schema_id);
+  header.contract_id = StringLiteralRef(contract_id);
+  header.time_s = RuntimeOutputTimeS(request);
+  header.sequence = static_cast<std::uint64_t>(
+      std::max(0, request.value("loop_iteration_index", 0)));
+  const json runtime_time = RuntimeTimeEvidence(request);
+  if (runtime_time.is_object() && runtime_time.contains("stamp_ns") &&
+      runtime_time.at("stamp_ns").is_number_unsigned()) {
+    header.stamp_ns = runtime_time.at("stamp_ns").get<std::uint64_t>();
+  }
+  return header;
+}
+
+std::vector<double> NumericPayloadValues(const json& payload) {
+  if (!payload.is_object()) {
+    return {};
+  }
+  for (const char* key : {"values", "coefficients", "state_vector"}) {
+    if (payload.contains(key) && payload.at(key).is_array()) {
+      return payload.at(key).get<std::vector<double>>();
+    }
+  }
+  return {};
+}
+
+template <typename BoundedArray>
+void FillBoundedArray(const std::vector<double>& values, BoundedArray& out) {
+  const std::size_t capacity = sizeof(out.values) / sizeof(out.values[0]);
+  const std::size_t count = std::min(values.size(), capacity);
+  for (std::size_t i = 0; i < count; ++i) {
+    out.values[i] = values[i];
+  }
+  out.size = static_cast<std::uint32_t>(count);
+}
+
+template <typename Frame>
+Frame MakeBoundedVectorFrame(const json& request,
+                             const json& payload,
+                             const char* schema_id,
+                             const char* contract_id) {
+  Frame frame{};
+  frame.header = TypedFrameHeader(schema_id, contract_id, request);
+  frame.uncertainty.kind = FE_UNCERTAINTY_NONE;
+  FillBoundedArray(NumericPayloadValues(payload), frame.value);
+  return frame;
+}
+
+template <typename Frame>
+void AddTypedFrameOutput(
+    const flightenv::platform::AdapterTypedExecuteRequestV2* typed_request,
+    const json& request,
+    std::vector<flightenv::platform::AdapterTypedBufferView>& outputs,
+    const Frame& frame,
+    const char* port_id,
+    const char* schema_id,
+    const char* dto_name,
+    const char* layout_id,
+    const char* format) {
+  const json& node = request.contains("node") && request.at("node").is_object()
+                         ? request.at("node")
+                         : request;
+  const std::string node_id =
+      node.is_object() && node.contains("node_id") ? node.value("node_id", "") : "";
+  flightenv::platform::AdapterTypedBufferView allocation_request{};
+  allocation_request.node_id = node_id.c_str();
+  allocation_request.port_id = port_id;
+  allocation_request.byte_size = sizeof(Frame);
+  allocation_request.dtype = flightenv::platform::AdapterScalarDType::UInt8;
+  allocation_request.rank = 1;
+  allocation_request.shape[0] = sizeof(Frame);
+  allocation_request.schema_id = schema_id;
+  allocation_request.dto_name = dto_name;
+  allocation_request.layout_id = layout_id;
+  allocation_request.format = format;
+  allocation_request.flags =
+      flightenv::platform::AdapterTypedBufferFlagReadOnly |
+      flightenv::platform::AdapterTypedBufferFlagHasShadowArtifact;
+
+  flightenv::platform::AdapterTypedBufferView allocated{};
+  const flightenv::platform::AdapterAbiStatus allocation_status =
+      typed_request->allocator.allocate(
+          typed_request->allocator.user, &allocation_request, &allocated);
+  if (allocation_status != flightenv::platform::AdapterAbiStatus::Ok ||
+      allocated.data == nullptr ||
+      allocated.byte_size < sizeof(Frame)) {
+    throw std::runtime_error(std::string("runtime typed output allocation failed for ") + port_id);
+  }
+  std::memcpy(allocated.data, &frame, sizeof(Frame));
+
+  flightenv::platform::AdapterTypedBufferView descriptor = allocated;
+  descriptor.buffer_id = DuplicateCString(allocated.buffer_id ? allocated.buffer_id : "");
+  descriptor.node_id = nullptr;
+  descriptor.port_id = port_id;
+  descriptor.schema_id = schema_id;
+  descriptor.dto_name = dto_name;
+  descriptor.layout_id = layout_id;
+  descriptor.format = format;
+  descriptor.flags =
+      flightenv::platform::AdapterTypedBufferFlagRuntimeOwned |
+      flightenv::platform::AdapterTypedBufferFlagReadOnly |
+      flightenv::platform::AdapterTypedBufferFlagHasShadowArtifact;
+  outputs.push_back(descriptor);
+}
+
+void AddTypedVectorOutput(
+    const flightenv::platform::AdapterTypedExecuteRequestV2* typed_request,
+    const json& request,
+    std::vector<flightenv::platform::AdapterTypedBufferView>& outputs,
+    const std::vector<double>& values,
+    const char* port_id,
+    const char* schema_id,
+    const char* dto_name,
+    const char* layout_id,
+    const char* format) {
+  if (values.empty()) {
+    throw std::runtime_error(std::string("typed vector output is empty for ") + port_id);
+  }
+  const json& node = request.contains("node") && request.at("node").is_object()
+                         ? request.at("node")
+                         : request;
+  const std::string node_id =
+      node.is_object() && node.contains("node_id") ? node.value("node_id", "") : "";
+  flightenv::platform::AdapterTypedBufferView allocation_request{};
+  allocation_request.node_id = node_id.c_str();
+  allocation_request.port_id = port_id;
+  allocation_request.byte_size =
+      static_cast<std::uint64_t>(values.size() * sizeof(double));
+  allocation_request.dtype = flightenv::platform::AdapterScalarDType::Float64;
+  allocation_request.rank = 1;
+  allocation_request.shape[0] = static_cast<std::uint64_t>(values.size());
+  allocation_request.schema_id = schema_id;
+  allocation_request.dto_name = dto_name;
+  allocation_request.layout_id = layout_id;
+  allocation_request.format = format;
+  allocation_request.flags =
+      flightenv::platform::AdapterTypedBufferFlagReadOnly |
+      flightenv::platform::AdapterTypedBufferFlagHasShadowArtifact;
+
+  flightenv::platform::AdapterTypedBufferView allocated{};
+  const flightenv::platform::AdapterAbiStatus allocation_status =
+      typed_request->allocator.allocate(
+          typed_request->allocator.user, &allocation_request, &allocated);
+  if (allocation_status != flightenv::platform::AdapterAbiStatus::Ok ||
+      allocated.data == nullptr ||
+      allocated.byte_size < allocation_request.byte_size) {
+    throw std::runtime_error(std::string("runtime typed vector allocation failed for ") + port_id);
+  }
+  std::memcpy(allocated.data, values.data(), static_cast<std::size_t>(allocation_request.byte_size));
+
+  flightenv::platform::AdapterTypedBufferView descriptor = allocated;
+  descriptor.buffer_id = DuplicateCString(allocated.buffer_id ? allocated.buffer_id : "");
+  descriptor.node_id = nullptr;
+  descriptor.port_id = port_id;
+  descriptor.schema_id = schema_id;
+  descriptor.dto_name = dto_name;
+  descriptor.layout_id = layout_id;
+  descriptor.format = format;
+  descriptor.flags =
+      flightenv::platform::AdapterTypedBufferFlagRuntimeOwned |
+      flightenv::platform::AdapterTypedBufferFlagReadOnly |
+      flightenv::platform::AdapterTypedBufferFlagHasShadowArtifact;
+  outputs.push_back(descriptor);
+}
+
+FeStringRef FailureDecisionLiteral(bool failed) {
+  return failed ? StringLiteralRef("failed") : StringLiteralRef("ok");
+}
+
+FeStringRef RiskLevelLiteral(double risk) {
+  if (risk >= 0.8) return StringLiteralRef("high");
+  if (risk >= 0.5) return StringLiteralRef("medium");
+  return StringLiteralRef("low");
+}
+
+FeFrameReentryShellFailureDecisionV1 ShellDecisionFrame(const json& request,
+                                                        const json& payload) {
+  FeFrameReentryShellFailureDecisionV1 frame{};
+  frame.header = TypedFrameHeader("reentry.shell_failure_decision.v1",
+                                  "reentry.shell_failure_decision.v1",
+                                  request);
+  frame.uncertainty.kind = FE_UNCERTAINTY_SUMMARY;
+  frame.uncertainty.confidence = 0.95;
+  const bool failed = payload.value("failed", false);
+  const double risk = payload.value("risk", 0.0);
+  frame.value.decision = FailureDecisionLiteral(failed);
+  frame.value.risk_level = RiskLevelLiteral(risk);
+  frame.value.first_exceed_time_s = RuntimeOutputTimeS(request);
+  frame.value.first_exceed_location_ref = StringLiteralRef("");
+  frame.value.margin = 1.0 - risk;
+  frame.value.confidence = 0.95;
+  return frame;
+}
+
+FeFrameReentryStructureFailureDecisionV1 StructureDecisionFrame(const json& request,
+                                                                const json& payload) {
+  FeFrameReentryStructureFailureDecisionV1 frame{};
+  frame.header = TypedFrameHeader("reentry.structure_failure_decision.v1",
+                                  "reentry.structure_failure_decision.v1",
+                                  request);
+  frame.uncertainty.kind = FE_UNCERTAINTY_SUMMARY;
+  frame.uncertainty.confidence = 0.95;
+  const bool failed = payload.value("failed", false);
+  const double risk = payload.value("risk", 0.0);
+  frame.value.decision = FailureDecisionLiteral(failed);
+  frame.value.risk_level = RiskLevelLiteral(risk);
+  frame.value.first_exceed_time_s = RuntimeOutputTimeS(request);
+  frame.value.first_exceed_location_ref = StringLiteralRef("");
+  frame.value.margin = 1.0 - risk;
+  frame.value.confidence = 0.95;
+  return frame;
+}
+
+FeFrameReentryVehicleRemainingLifeEstimateV1 RemainingLifeFrame(const json& request,
+                                                                const json& payload) {
+  FeFrameReentryVehicleRemainingLifeEstimateV1 frame{};
+  frame.header = TypedFrameHeader("reentry.vehicle_remaining_life_estimate.v1",
+                                  "reentry.vehicle_remaining_life_estimate.v1",
+                                  request);
+  frame.uncertainty.kind = FE_UNCERTAINTY_SUMMARY;
+  frame.uncertainty.confidence = 0.95;
+  const bool failed = payload.value("failed", false);
+  frame.value.decision = FailureDecisionLiteral(failed);
+  frame.value.remaining_life_s =
+      FindOptionalNumberRecursive(payload, {"remaining_life_s"}).value_or(0.0);
+  frame.value.first_exceed_time_s =
+      FindOptionalNumberRecursive(payload, {"first_failure_time_s", "first_exceed_time_s"})
+          .value_or(RuntimeOutputTimeS(request) + frame.value.remaining_life_s);
+  frame.value.first_exceed_location_ref = StringLiteralRef("");
+  frame.value.limiting_component = StringLiteralRef("");
+  frame.value.limiting_criterion = StringLiteralRef("");
+  frame.value.confidence = 0.95;
+  return frame;
+}
+
+void AddTypedOutputsForLifecycleResult(
+    const flightenv::platform::AdapterTypedExecuteRequestV2* typed_request,
+    const json& request,
+    const json& result,
+    std::vector<flightenv::platform::AdapterTypedBufferView>& outputs) {
+  const json port_outputs = result.value("outputs", json::object());
+  if (!port_outputs.is_object()) {
+    return;
+  }
+  const auto add_if_present = [&](const char* port_id, auto build_frame,
+                                  const char* schema_id,
+                                  const char* dto_name,
+                                  const char* layout_id,
+                                  const char* format) {
+    if (!port_outputs.contains(port_id) || !port_outputs.at(port_id).is_object()) {
+      return;
+    }
+    AddTypedFrameOutput(typed_request, request, outputs,
+                        build_frame(request, port_outputs.at(port_id)),
+                        port_id, schema_id, dto_name, layout_id, format);
+  };
+
+  add_if_present(
+      "state.pressure.next",
+      [](const json& req, const json& payload) {
+        return MakeBoundedVectorFrame<FeFrameReentryAeroPressureCoefV1>(
+            req, payload, "reentry.aero_pressure_coef.v1", "reentry.aero_pressure_coef.v1");
+      },
+      "reentry.aero_pressure_coef.v1", "FeFrameReentryAeroPressureCoefV1",
+      "basis.aero_pressure", "fe_frame_reentry_aero_pressure_coef_v1.binary.v1");
+  add_if_present(
+      "state.heatflux.next",
+      [](const json& req, const json& payload) {
+        return MakeBoundedVectorFrame<FeFrameReentryAeroHeatfluxCoefV1>(
+            req, payload, "reentry.aero_heatflux_coef.v1", "reentry.aero_heatflux_coef.v1");
+      },
+      "reentry.aero_heatflux_coef.v1", "FeFrameReentryAeroHeatfluxCoefV1",
+      "basis.aero_heatflux", "fe_frame_reentry_aero_heatflux_coef_v1.binary.v1");
+  add_if_present(
+      "state.strain.next",
+      [](const json& req, const json& payload) {
+        return MakeBoundedVectorFrame<FeFrameReentryStructureStrainCoefV1>(
+            req, payload, "reentry.structure_strain_coef.v1", "reentry.structure_strain_coef.v1");
+      },
+      "reentry.structure_strain_coef.v1", "FeFrameReentryStructureStrainCoefV1",
+      "basis.structure_strain", "fe_frame_reentry_structure_strain_coef_v1.binary.v1");
+  add_if_present(
+      "state.temperature.next",
+      [](const json& req, const json& payload) {
+        return MakeBoundedVectorFrame<FeFrameReentryStructureTemperatureCoefV1>(
+            req, payload, "reentry.structure_temperature_coef.v1", "reentry.structure_temperature_coef.v1");
+      },
+      "reentry.structure_temperature_coef.v1", "FeFrameReentryStructureTemperatureCoefV1",
+      "basis.structure_temperature", "fe_frame_reentry_structure_temperature_coef_v1.binary.v1");
+
+  add_if_present(
+      "observation.ballistic",
+      [](const json& req, const json& payload) {
+        return MakeBoundedVectorFrame<FeFrameReentryBallisticObservationV1>(
+            req, payload, "reentry.ballistic_observation.v1", "reentry.ballistic_observation.v1");
+      },
+      "reentry.ballistic_observation.v1", "FeFrameReentryBallisticObservationV1",
+      "reentry.ballistic_observation.v1", "fe_frame_reentry_ballistic_observation_v1.binary.v1");
+  add_if_present(
+      "observation.pressure",
+      [](const json& req, const json& payload) {
+        return MakeBoundedVectorFrame<FeFrameReentryPressureSensorObservationV1>(
+            req, payload, "reentry.pressure_sensor_observation.v1", "reentry.pressure_sensor_observation.v1");
+      },
+      "reentry.pressure_sensor_observation.v1", "FeFrameReentryPressureSensorObservationV1",
+      "sensor.pressure", "fe_frame_reentry_pressure_sensor_observation_v1.binary.v1");
+  add_if_present(
+      "observation.heatflux",
+      [](const json& req, const json& payload) {
+        return MakeBoundedVectorFrame<FeFrameReentryHeatfluxSensorObservationV1>(
+            req, payload, "reentry.heatflux_sensor_observation.v1", "reentry.heatflux_sensor_observation.v1");
+      },
+      "reentry.heatflux_sensor_observation.v1", "FeFrameReentryHeatfluxSensorObservationV1",
+      "sensor.heatflux", "fe_frame_reentry_heatflux_sensor_observation_v1.binary.v1");
+  add_if_present(
+      "observation.strain",
+      [](const json& req, const json& payload) {
+        return MakeBoundedVectorFrame<FeFrameReentryStrainSensorObservationV1>(
+            req, payload, "reentry.strain_sensor_observation.v1", "reentry.strain_sensor_observation.v1");
+      },
+      "reentry.strain_sensor_observation.v1", "FeFrameReentryStrainSensorObservationV1",
+      "sensor.strain", "fe_frame_reentry_strain_sensor_observation_v1.binary.v1");
+  add_if_present(
+      "observation.temperature",
+      [](const json& req, const json& payload) {
+        return MakeBoundedVectorFrame<FeFrameReentryTemperatureSensorObservationV1>(
+            req, payload, "reentry.temperature_sensor_observation.v1", "reentry.temperature_sensor_observation.v1");
+      },
+      "reentry.temperature_sensor_observation.v1", "FeFrameReentryTemperatureSensorObservationV1",
+      "sensor.temperature", "fe_frame_reentry_temperature_sensor_observation_v1.binary.v1");
+
+  if (port_outputs.contains("observation.actual")) {
+    AddTypedVectorOutput(typed_request, request, outputs,
+                         NumericPayloadValues(port_outputs.at("observation.actual")),
+                         "observation.actual",
+                         "platform.observation_snapshot.v1",
+                         "FeFramePlatformObservationSnapshotV1",
+                         "platform.observation_snapshot",
+                         "platform_observation_snapshot.float64_vector.v1");
+  }
+  if (port_outputs.contains("state.posterior")) {
+    AddTypedVectorOutput(typed_request, request, outputs,
+                         NumericPayloadValues(port_outputs.at("state.posterior")),
+                         "state.posterior",
+                         "platform.state_snapshot.v1",
+                         "FeFramePlatformStateSnapshotV1",
+                         "platform.state_snapshot",
+                         "platform_state_snapshot.float64_vector.v1");
+  }
+
+  add_if_present("qoi.shell_failure", ShellDecisionFrame,
+                 "reentry.shell_failure_decision.v1",
+                 "FeFrameReentryShellFailureDecisionV1",
+                 "qoi.shell_failure",
+                 "fe_frame_reentry_shell_failure_decision_v1.binary.v1");
+  add_if_present("qoi.structure_failure", StructureDecisionFrame,
+                 "reentry.structure_failure_decision.v1",
+                 "FeFrameReentryStructureFailureDecisionV1",
+                 "qoi.structure_failure",
+                 "fe_frame_reentry_structure_failure_decision_v1.binary.v1");
+  add_if_present("qoi.remaining_life", RemainingLifeFrame,
+                 "reentry.vehicle_remaining_life_estimate.v1",
+                 "FeFrameReentryVehicleRemainingLifeEstimateV1",
+                 "qoi.remaining_life",
+                 "fe_frame_reentry_vehicle_remaining_life_estimate_v1.binary.v1");
+}
+
+flightenv::platform::AdapterAbiStatus ReleaseTypedResult(
+    flightenv::platform::AdapterTypedExecuteResultV2* result) {
+  if (result == nullptr) {
+    return flightenv::platform::AdapterAbiStatus::Ok;
+  }
+  delete[] const_cast<char*>(result->response_json);
+  if (result->outputs != nullptr) {
+    for (std::uint64_t i = 0; i < result->output_count; ++i) {
+      delete[] const_cast<char*>(result->outputs[i].buffer_id);
+    }
+    delete[] result->outputs;
+  }
+  result->response_json = nullptr;
+  result->outputs = nullptr;
+  result->output_count = 0;
+  return flightenv::platform::AdapterAbiStatus::Ok;
+}
+
+flightenv::platform::AdapterAbiStatus CallTypedExecute(
+    AdapterHandle* handle,
+    const flightenv::platform::AdapterTypedExecuteRequestV2* typed_request,
+    flightenv::platform::AdapterTypedExecuteResultV2* typed_result) {
+  std::vector<flightenv::platform::AdapterTypedBufferView> outputs;
+  try {
+    if (handle == nullptr || typed_request == nullptr || typed_result == nullptr) {
+      throw std::runtime_error("typed ABI v2 execute received null handle or request");
+    }
+    if (typed_request->abi_version == nullptr ||
+        std::string(typed_request->abi_version) != flightenv::platform::kAdapterTypedAbiVersion) {
+      throw std::runtime_error("unsupported typed ABI version");
+    }
+    if (!typed_request->allocator.allocate) {
+      throw std::runtime_error("typed ABI v2 requires runtime output allocator");
+    }
+    json request = ParseRequest(typed_request->request_json);
+    if (request.value("event", "") != "execute") {
+      throw std::runtime_error("typed ABI v2 currently supports execute event only");
+    }
+    const TypedInputContext typed_inputs =
+        flightenv::reentry::adapter::BuildTypedInputContext(typed_request);
+
+    json lifecycle_result = LifecycleResult(handle, request, "execute", &typed_inputs);
+    AddTypedOutputsForLifecycleResult(typed_request, request, lifecycle_result, outputs);
+    lifecycle_result["adapter_typed_abi_v2"] = true;
+    lifecycle_result["adapter_typed_input_count"] = typed_request->input_count;
+    lifecycle_result["adapter_typed_input_decoded_count"] = typed_inputs.decoded_ports.size();
+    lifecycle_result["adapter_typed_input_consumed_count"] = typed_inputs.consumed_ports.size();
+    lifecycle_result["adapter_typed_input_evidence"] = TypedInputEvidence(typed_inputs);
+    lifecycle_result["adapter_typed_output_count"] = outputs.size();
+
+    const json response = Ok(std::move(lifecycle_result));
+    typed_result->abi_version = flightenv::platform::kAdapterTypedAbiVersion;
+    typed_result->response_json = DuplicateCString(CompactJsonText(response));
+    typed_result->output_count = static_cast<std::uint64_t>(outputs.size());
+    if (outputs.empty()) {
+      typed_result->outputs = nullptr;
+    } else {
+      typed_result->outputs =
+          new flightenv::platform::AdapterTypedBufferView[outputs.size()];
+      for (std::size_t i = 0; i < outputs.size(); ++i) {
+        typed_result->outputs[i] = outputs[i];
+      }
+    }
+    return flightenv::platform::AdapterAbiStatus::Ok;
+  } catch (const std::exception& ex) {
+    for (flightenv::platform::AdapterTypedBufferView& output : outputs) {
+      delete[] const_cast<char*>(output.buffer_id);
+      output.buffer_id = nullptr;
+    }
+    if (typed_result != nullptr) {
+      typed_result->abi_version = flightenv::platform::kAdapterTypedAbiVersion;
+      typed_result->response_json = DuplicateCString(CompactJsonText(Fail(ex.what())));
+      typed_result->outputs = nullptr;
+      typed_result->output_count = 0;
+    }
+    return flightenv::platform::AdapterAbiStatus::FatalError;
+  }
+}
+
+json ExecuteOperator(const json& request,
+                     const TypedInputContext* typed_inputs = nullptr) {
   const std::string operator_id = NodeString(request, "operator_id");
   json outputs = json::object();
   if (operator_id == "reentry.aero_pressure_coef_transition.atomic.v1") {
-    PredictionResult predicted = PredictRelationCoefficients(request, "pressure");
+    PredictionResult predicted = PredictRelationCoefficients(request, "pressure", typed_inputs);
     outputs["state.pressure.next"] =
         CoefficientState("state.pressure.next", "reentry.aero_pressure_coef.v1",
                          "pressure", predicted.values, request, predicted.evidence);
   } else if (operator_id == "reentry.aero_heatflux_coef_transition.atomic.v1") {
-    PredictionResult predicted = PredictRelationCoefficients(request, "heatflux");
+    PredictionResult predicted = PredictRelationCoefficients(request, "heatflux", typed_inputs);
     outputs["state.heatflux.next"] =
         CoefficientState("state.heatflux.next", "reentry.aero_heatflux_coef.v1",
                          "heatflux", predicted.values, request, predicted.evidence);
   } else if (operator_id == "reentry.structure_coef_transition.atomic.v1") {
-    PredictionResult strain_predicted = PredictRelationCoefficients(request, "strain");
-    PredictionResult temperature_predicted = PredictRelationCoefficients(request, "temperature");
+    PredictionResult strain_predicted = PredictRelationCoefficients(request, "strain", typed_inputs);
+    PredictionResult temperature_predicted =
+        PredictRelationCoefficients(request, "temperature", typed_inputs);
     outputs["state.strain.next"] =
         CoefficientState("state.strain.next", "reentry.structure_strain_coef.v1",
                          "strain", strain_predicted.values, request, strain_predicted.evidence);
@@ -3241,45 +3883,45 @@ json ExecuteOperator(const json& request) {
   } else if (operator_id == "reentry.pod_reconstruct_pressure_field.atomic.v1") {
     outputs["field.pressure"] =
         ReconstructField(request, "pressure", "state.pressure.next", "field.pressure",
-                         "reentry.aero_pressure_field.v1");
+                         "reentry.aero_pressure_field.v1", typed_inputs);
   } else if (operator_id == "reentry.pod_reconstruct_heatflux_field.atomic.v1") {
     outputs["field.heatflux"] =
         ReconstructField(request, "heatflux", "state.heatflux.next", "field.heatflux",
-                         "reentry.aero_heatflux_field.v1");
+                         "reentry.aero_heatflux_field.v1", typed_inputs);
   } else if (operator_id == "reentry.pod_reconstruct_strain_field.atomic.v1") {
     outputs["field.strain"] =
         ReconstructField(request, "strain", "state.strain.next", "field.strain",
-                         "reentry.structure_strain_field.v1");
+                         "reentry.structure_strain_field.v1", typed_inputs);
   } else if (operator_id == "reentry.pod_reconstruct_temperature_field.atomic.v1") {
     outputs["field.temperature"] =
         ReconstructField(request, "temperature", "state.temperature.next", "field.temperature",
-                         "reentry.structure_temperature_field.v1");
+                         "reentry.structure_temperature_field.v1", typed_inputs);
   } else if (operator_id == "reentry.pressure_sensor_projection.atomic.v1") {
     outputs["observation.pressure"] =
         SensorObservation(request, "pressure", "state.pressure",
                           "observation.pressure",
-                          "reentry.pressure_sensor_observation.v1");
+                          "reentry.pressure_sensor_observation.v1", typed_inputs);
   } else if (operator_id == "reentry.heatflux_sensor_projection.atomic.v1") {
     outputs["observation.heatflux"] =
         SensorObservation(request, "heatflux", "state.heatflux",
                           "observation.heatflux",
-                          "reentry.heatflux_sensor_observation.v1");
+                          "reentry.heatflux_sensor_observation.v1", typed_inputs);
   } else if (operator_id == "reentry.strain_sensor_projection.atomic.v1") {
     outputs["observation.strain"] =
         SensorObservation(request, "strain", "state.strain",
                           "observation.strain",
-                          "reentry.strain_sensor_observation.v1");
+                          "reentry.strain_sensor_observation.v1", typed_inputs);
   } else if (operator_id == "reentry.temperature_sensor_projection.atomic.v1") {
     outputs["observation.temperature"] =
         SensorObservation(request, "temperature", "state.temperature",
                           "observation.temperature",
-                          "reentry.temperature_sensor_observation.v1");
+                          "reentry.temperature_sensor_observation.v1", typed_inputs);
   } else if (operator_id == "reentry.ballistic_observation.atomic.v1") {
     outputs["observation.ballistic"] = BallisticObservation(request);
   } else if (operator_id == "reentry.online_measurement_source.atomic.v1") {
     outputs["observation.actual"] = OnlineMeasurementSource(request);
   } else if (operator_id == "reentry.particle_filter.atomic.v1") {
-    outputs["state.posterior"] = ParticleFilterUpdate(request);
+    outputs["state.posterior"] = ParticleFilterUpdate(request, typed_inputs);
   } else if (operator_id == "reentry.structure_damage_accumulation.atomic.v1") {
     outputs["field.damage.next"] = AccumulateStructureDamage(request);
   } else if (operator_id == "reentry.tps_ablation_accumulation.atomic.v1") {
@@ -3300,12 +3942,14 @@ json ExecuteOperator(const json& request) {
               {"outputs", outputs},
               {"output_ports", outputs.is_object() ? outputs.size() : 0},
               {"field_bundle", g_bundle_context.Snapshot()},
+              {"typed_input", typed_inputs != nullptr ? TypedInputEvidence(*typed_inputs) : json::object()},
               {"input_hash", Digest64(request.value("payload", json::object()))}};
 }
 
 json LifecycleResult(AdapterHandle* handle,
                      const json& request,
-                     const std::string& event) {
+                     const std::string& event,
+                     const TypedInputContext* typed_inputs) {
   ++handle->counters[event];
   handle->adapter_id = NodeString(request, "adapter_id", kBundleAdapterId);
   handle->operator_id = NodeString(request, "operator_id");
@@ -3362,7 +4006,7 @@ json LifecycleResult(AdapterHandle* handle,
     if (!handle->initialized) {
       throw std::runtime_error("execute called before initialize");
     }
-    return ExecuteOperator(request);
+    return ExecuteOperator(request, typed_inputs);
   }
   if (event == "snapshot") {
     return json{{"state", handle->initialized ? "executed_or_ready" : "created"},
@@ -3462,6 +4106,21 @@ extern "C" __declspec(dllexport) int flightenv_adapter_execute_v1(
     std::uint64_t* response_json_size) {
   return Call(static_cast<AdapterHandle*>(handle), request_json, response_json,
               response_json_size, "execute");
+}
+
+extern "C" __declspec(dllexport) flightenv::platform::AdapterAbiStatus
+flightenv_adapter_execute_typed_v2(
+    void* handle,
+    const flightenv::platform::AdapterTypedExecuteRequestV2* request,
+    flightenv::platform::AdapterTypedExecuteResultV2* result) {
+  return CallTypedExecute(static_cast<AdapterHandle*>(handle), request, result);
+}
+
+extern "C" __declspec(dllexport) flightenv::platform::AdapterAbiStatus
+flightenv_adapter_release_typed_result_v2(
+    void*,
+    flightenv::platform::AdapterTypedExecuteResultV2* result) {
+  return ReleaseTypedResult(result);
 }
 
 extern "C" __declspec(dllexport) int flightenv_adapter_snapshot_v1(

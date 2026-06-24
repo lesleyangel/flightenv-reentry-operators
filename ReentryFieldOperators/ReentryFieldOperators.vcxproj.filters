@@ -5,13 +5,34 @@
       <UniqueIdentifier>{4877C215-E7EF-44C9-9375-77D9C9D9FC07}</UniqueIdentifier>
       <Extensions>cpp;c;cc;cxx</Extensions>
     </Filter>
+    <Filter Include="Source Files\Algorithms">
+      <UniqueIdentifier>{39D57D0B-5F91-47A8-9E09-05FBB56F85C8}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Source Files\Adapter Bridge">
+      <UniqueIdentifier>{01A4B105-2503-4A5C-9395-44914871521B}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Header Files">
+      <UniqueIdentifier>{293D4268-6F2F-46B4-B987-B79AA63775B7}</UniqueIdentifier>
+      <Extensions>h;hpp;hxx</Extensions>
+    </Filter>
+    <Filter Include="Header Files\Adapter Bridge">
+      <UniqueIdentifier>{962CC023-7207-4F74-B8E5-FA4894F6B35C}</UniqueIdentifier>
+    </Filter>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="..\src\algorithms\ReentryFieldOperatorAlgorithms.cpp">
-      <Filter>Source Files</Filter>
+      <Filter>Source Files\Algorithms</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\adapter\ReentryFieldTypedInputBridge.cpp">
+      <Filter>Source Files\Adapter Bridge</Filter>
     </ClCompile>
     <ClCompile Include="ReentryFieldOperators.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\src\adapter\ReentryFieldTypedInputBridge.hpp">
+      <Filter>Header Files\Adapter Bridge</Filter>
+    </ClInclude>
   </ItemGroup>
 </Project>

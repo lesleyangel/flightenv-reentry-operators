@@ -59,6 +59,35 @@ Typed algorithm cores live under `src/algorithms`. Those files consume generated
 DTO headers and must not include JSON libraries. Adapter wrappers may still parse JSON
 for lifecycle envelopes, initialization, resource bindings, and evidence.
 
+Typed adapter boundary audit:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\audit_typed_adapter_boundary.ps1
+```
+
+This audit enforces that typed algorithm cores and typed bridge helpers do not
+depend on JSON/wrapper payloads, and that the concrete adapters expose
+`flightenv_adapter_execute_typed_v2`.  The current release path still allows the
+typed ABI wrapper to read `typed_request->request_json` for initialization,
+resource binding, and evidence context.  To test the future stricter ABI target,
+run:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\audit_typed_adapter_boundary.ps1 -RequireNoTypedRequestJson
+```
+
+## Ballistic Time Semantics
+
+Ballistic adapters consume public runtime cadence and internal integration cadence
+separately:
+
+- Public dispatch uses `node.runtime_time.effective_delta_t_s`.
+- Internal numerical integration uses `node.integration_policy.internal_dt_s`.
+- Adapter evidence records `requested_delta_t_s`, `internal_dt_s`,
+  `actual_internal_dt_s`, `substep_count`, and `final_time_s`.
+- Internal substeps are not exported through `trajectory.samples`; the adapter output
+  carries public target-time states only.
+
 Current Phase 2 TypedDTO trial:
 
 - `reentry.ballistic_transition.atomic.v1`

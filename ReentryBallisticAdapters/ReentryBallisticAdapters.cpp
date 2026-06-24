@@ -219,20 +219,63 @@ double JsonNumberOr(const json& object, const char* key, double fallback) {
   return fallback;
 }
 
+bool IsPositiveFinite(double value) {
+  return value > 0.0 && std::isfinite(value);
+}
+
+int JsonIntOr(const json& object, const char* key, int fallback) {
+  if (object.is_object() && object.contains(key) &&
+      object.at(key).is_number()) {
+    return object.at(key).get<int>();
+  }
+  return fallback;
+}
+
 double StateValueOr(const json& state, const char* key, double fallback) {
   if (!state.is_object()) {
     return fallback;
   }
-  if (state.contains("values") && state.at("values").is_object()) {
-    const json& values = state.at("values");
-    if (values.contains(key) && values.at(key).is_number()) {
-      return values.at(key).get<double>();
+  auto read_number = [](const json& object, const char* name, double current) {
+    return object.contains(name) && object.at(name).is_number()
+               ? object.at(name).get<double>()
+               : current;
+  };
+  auto read_aliases = [&](const json& object, double current) {
+    current = read_number(object, key, current);
+    if (std::strcmp(key, "time") == 0) {
+      current = read_number(object, "time_s", current);
+      current = read_number(object, "state_time_s", current);
+      current = read_number(object, "sample_time_s", current);
+    } else if (std::strcmp(key, "h") == 0) {
+      current = read_number(object, "altitude_m", current);
+      current = read_number(object, "height_m", current);
+    } else if (std::strcmp(key, "ma") == 0) {
+      current = read_number(object, "mach", current);
+      current = read_number(object, "Mach", current);
+    } else if (std::strcmp(key, "alpha") == 0) {
+      current = read_number(object, "alpha_deg", current);
+    } else if (std::strcmp(key, "q") == 0) {
+      current = read_number(object, "dynamic_pressure", current);
+      current = read_number(object, "dynamic_pressure_pa", current);
     }
+    return current;
+  };
+  double value = fallback;
+  if (state.contains("values") && state.at("values").is_object()) {
+    value = read_aliases(state.at("values"), value);
   }
-  if (state.contains(key) && state.at(key).is_number()) {
-    return state.at(key).get<double>();
+  return read_aliases(state, value);
+}
+
+bool LooksLikeBallisticState(const json& value) {
+  if (!value.is_object()) {
+    return false;
   }
-  return fallback;
+  const bool has_altitude =
+      value.contains("h") || value.contains("altitude_m") || value.contains("height_m");
+  const bool has_mach = value.contains("ma") || value.contains("mach") || value.contains("Mach");
+  const bool has_alpha = value.contains("alpha") || value.contains("alpha_deg");
+  return has_altitude && has_mach && has_alpha;
 }
 
 const json* FindStatePayloadRecursive(const json& value, int depth = 0) {
@@ -240,6 +283,12 @@ const json* FindStatePayloadRecursive(const json& value, int depth = 0) {
     return nullptr;
   }
   if (value.is_object()) {
+    if (value.contains("selected_state") && value.at("selected_state").is_object()) {
+      return &value.at("selected_state");
+    }
+    if (LooksLikeBallisticState(value)) {
+      return &value;
+    }
     if (value.contains("state.current") && value.at("state.current").is_object()) {
       return &value.at("state.current");
     }
@@ -291,17 +340,75 @@ const json* FindInputState(const json& request) {
   return nullptr;
 }
 
+const json* FindExternalSelectedStateRecursive(const json& value, int depth = 0) {
+  if (depth > 12 || !value.is_object()) {
+    return nullptr;
+  }
+  if (value.contains("__external_observation__") &&
+      value.at("__external_observation__").is_object()) {
+    const json& observation = value.at("__external_observation__");
+    if (observation.contains("selected_state") &&
+        observation.at("selected_state").is_object()) {
+      return &observation.at("selected_state");
+    }
+  }
+  if (value.contains("external_observation") &&
+      value.at("external_observation").is_object()) {
+    const json& external = value.at("external_observation");
+    if (external.contains("frame") && external.at("frame").is_object()) {
+      const json& frame = external.at("frame");
+      if (frame.contains("selected_state") &&
+          frame.at("selected_state").is_object()) {
+        return &frame.at("selected_state");
+      }
+    }
+  }
+  for (auto it = value.begin(); it != value.end(); ++it) {
+    if (it.value().is_object()) {
+      if (const json* found =
+              FindExternalSelectedStateRecursive(it.value(), depth + 1)) {
+        return found;
+      }
+    }
+  }
+  return nullptr;
+}
+
+const json* FindExternalSelectedState(const json& request) {
+  if (!request.contains("payload") || !request.at("payload").is_object()) {
+    return nullptr;
+  }
+  const json& payload = request.at("payload");
+  if (payload.contains("upstream") && payload.at("upstream").is_object()) {
+    if (const json* found = FindExternalSelectedStateRecursive(payload.at("upstream"))) {
+      return found;
+    }
+  }
+  if (payload.contains("input") && payload.at("input").is_object()) {
+    if (const json* found = FindExternalSelectedStateRecursive(payload.at("input"))) {
+      return found;
+    }
+  }
+  return nullptr;
+}
+
 double RuntimeDeltaT(const json& request, double fallback) {
   const json& node = RequireObject(request, "node");
   if (node.contains("runtime_time") && node.at("runtime_time").is_object()) {
-    const double delta = JsonNumberOr(node.at("runtime_time"), "delta_t_s", fallback);
-    if (delta > 0.0 && std::isfinite(delta)) {
+    const json& runtime_time = node.at("runtime_time");
+    const double effective_delta =
+        JsonNumberOr(runtime_time, "effective_delta_t_s", fallback);
+    if (IsPositiveFinite(effective_delta)) {
+      return effective_delta;
+    }
+    const double delta = JsonNumberOr(runtime_time, "delta_t_s", fallback);
+    if (IsPositiveFinite(delta)) {
       return delta;
     }
   }
   if (node.contains("time_policy") && node.at("time_policy").is_object()) {
     const double delta = JsonNumberOr(node.at("time_policy"), "fixed_dt_s", fallback);
-    if (delta > 0.0 && std::isfinite(delta)) {
+    if (IsPositiveFinite(delta)) {
       return delta;
     }
   }
@@ -319,6 +426,104 @@ double RuntimeOutputTime(const json& request, double fallback) {
     return JsonNumberOr(runtime_time.at("output_time_point"), "run_time_s", fallback);
   }
   return fallback;
+}
+
+struct InternalIntegrationPlan {
+  double requested_delta_t_s = 0.0;
+  double internal_dt_s = 0.0;
+  double actual_internal_dt_s = 0.0;
+  int substep_count = 1;
+  double target_time_s = 0.0;
+  double public_output_time_s = 0.0;
+  std::string policy_kind = "none";
+  std::string exposure = "evidence_only";
+  bool policy_used = false;
+  bool numerical_substeps = true;
+};
+
+json IntegrationPolicy(const json& request) {
+  const json& node = RequireObject(request, "node");
+  if (node.contains("integration_policy") &&
+      node.at("integration_policy").is_object()) {
+    return node.at("integration_policy");
+  }
+  if (node.contains("runtime_time") && node.at("runtime_time").is_object()) {
+    const json& runtime_time = node.at("runtime_time");
+    if (runtime_time.contains("integration_policy") &&
+        runtime_time.at("integration_policy").is_object()) {
+      return runtime_time.at("integration_policy");
+    }
+  }
+  return json::object();
+}
+
+InternalIntegrationPlan BuildIntegrationPlan(const json& request,
+                                             double input_time_s,
+                                             double fallback_delta_t_s,
+                                             bool numerical_substeps) {
+  InternalIntegrationPlan plan;
+  plan.requested_delta_t_s = RuntimeDeltaT(request, fallback_delta_t_s);
+  if (!IsPositiveFinite(plan.requested_delta_t_s)) {
+    plan.requested_delta_t_s = fallback_delta_t_s;
+  }
+  if (!IsPositiveFinite(plan.requested_delta_t_s)) {
+    plan.requested_delta_t_s = 0.05;
+  }
+  plan.target_time_s = input_time_s + plan.requested_delta_t_s;
+  plan.public_output_time_s = RuntimeOutputTime(request, plan.target_time_s);
+  plan.numerical_substeps = numerical_substeps;
+
+  const json policy = IntegrationPolicy(request);
+  plan.policy_kind = policy.value("kind", std::string("none"));
+  plan.exposure = policy.value("exposure", std::string("evidence_only"));
+  const double internal_dt_s =
+      JsonNumberOr(policy, "internal_dt_s", plan.requested_delta_t_s);
+  const int declared_substeps = JsonIntOr(policy, "substeps_per_output", 0);
+  const int max_substeps = JsonIntOr(policy, "max_substeps", 0);
+  plan.policy_used = policy.is_object() && !policy.empty() &&
+                     IsPositiveFinite(internal_dt_s);
+
+  if (!numerical_substeps || !plan.policy_used) {
+    plan.internal_dt_s = plan.requested_delta_t_s;
+    plan.actual_internal_dt_s = plan.requested_delta_t_s;
+    plan.substep_count = numerical_substeps ? 1 : 0;
+    return plan;
+  }
+
+  plan.internal_dt_s = internal_dt_s;
+  int substeps = 1;
+  if (declared_substeps > 0 &&
+      std::abs(internal_dt_s * static_cast<double>(declared_substeps) -
+               plan.requested_delta_t_s) <=
+          std::max(1.0e-9, plan.requested_delta_t_s * 1.0e-9)) {
+    substeps = declared_substeps;
+  } else {
+    substeps = static_cast<int>(
+        std::ceil(plan.requested_delta_t_s / internal_dt_s));
+  }
+  substeps = std::max(1, substeps);
+  if (max_substeps > 0) {
+    substeps = std::min(substeps, max_substeps);
+  }
+  plan.substep_count = substeps;
+  plan.actual_internal_dt_s =
+      plan.requested_delta_t_s / static_cast<double>(plan.substep_count);
+  return plan;
+}
+
+json IntegrationEvidence(const InternalIntegrationPlan& plan,
+                         double actual_final_time_s) {
+  return json{{"policy_kind", plan.policy_kind},
+              {"policy_used", plan.policy_used},
+              {"requested_delta_t_s", plan.requested_delta_t_s},
+              {"internal_dt_s", plan.internal_dt_s},
+              {"actual_internal_dt_s", plan.actual_internal_dt_s},
+              {"substep_count", plan.substep_count},
+              {"target_time_s", plan.target_time_s},
+              {"final_time_s", actual_final_time_s},
+              {"public_output_time_s", plan.public_output_time_s},
+              {"exposure", plan.exposure},
+              {"numerical_substeps", plan.numerical_substeps}};
 }
 
 json CommonResult(const json& request, const std::string& state) {
@@ -364,8 +569,7 @@ json BuildSimpleLifecycleResult(const json& request, const std::string& event) {
   return result;
 }
 
-traj::PredictionOptions ReadPredictionOptions(const json& resource,
-                                              double delta_t_s) {
+traj::PredictionOptions ReadPredictionOptions(const json& resource) {
   traj::PredictionOptions options;
   const json options_json = resource.value("prediction_options", json::object());
   options.step_s = options_json.value("step_s", options.step_s);
@@ -374,12 +578,29 @@ traj::PredictionOptions ReadPredictionOptions(const json& resource,
   options.include_descent =
       options_json.value("include_descent", options.include_descent);
   options.model_id = options_json.value("model_id", options.model_id);
-  if (delta_t_s > 0.0 && std::isfinite(delta_t_s)) {
-    options.step_s = delta_t_s;
-    options.horizon_s = std::max(options.horizon_s, delta_t_s);
-    options.max_samples = std::max(options.max_samples, 2);
-  }
   return options;
+}
+
+void ApplyIntegrationPlan(traj::PredictionOptions& options,
+                          const InternalIntegrationPlan& plan) {
+  if (IsPositiveFinite(plan.actual_internal_dt_s)) {
+    options.step_s = plan.actual_internal_dt_s;
+  }
+  if (IsPositiveFinite(plan.requested_delta_t_s)) {
+    options.horizon_s = plan.requested_delta_t_s;
+  }
+  if (plan.substep_count > 0) {
+    options.max_samples = std::max(2, plan.substep_count + 1);
+  }
+}
+
+void ApplyInternalStepPolicy(traj::PredictionOptions& options,
+                             const json& request) {
+  const json policy = IntegrationPolicy(request);
+  const double internal_dt_s = JsonNumberOr(policy, "internal_dt_s", 0.0);
+  if (IsPositiveFinite(internal_dt_s)) {
+    options.step_s = internal_dt_s;
+  }
 }
 
 traj::TrajectoryState ReadDefaultInitialState(const json& resource) {
@@ -567,15 +788,27 @@ json BallisticStateFromReplaySample(const json& sample,
               {"trajectory_state", TrajectoryStateToJson(trajectory_state)}};
 }
 
-json SamplesToJson(const traj::PredictionResult& result,
-                   const std::string& object_id,
-                   std::size_t max_count) {
-  json samples = json::array();
-  const std::size_t count = std::min(max_count, result.samples.size());
-  for (std::size_t i = 0; i < count; ++i) {
-    samples.push_back(BallisticStateFromSample(result.samples[i], object_id,
-                                               "FlightEnvTrajectory.lib"));
+std::size_t SelectSampleAtOrAfter(
+    const std::vector<traj::TrajectorySample>& samples,
+    double target_time_s) {
+  if (samples.empty()) {
+    throw std::runtime_error("trajectory prediction produced no samples");
   }
+  std::size_t selected_index = samples.size() - 1;
+  for (std::size_t i = 0; i < samples.size(); ++i) {
+    if (samples[i].state.time_s >= target_time_s - 1.0e-9) {
+      selected_index = i;
+      break;
+    }
+  }
+  return selected_index;
+}
+
+json PublicSampleToJson(const traj::TrajectorySample& sample,
+                        const std::string& object_id,
+                        const std::string& source) {
+  json samples = json::array();
+  samples.push_back(BallisticStateFromSample(sample, object_id, source));
   return samples;
 }
 
@@ -598,10 +831,9 @@ std::vector<traj::NamedScalar> ReadModelParameters(const json& resource) {
 
 json ExecuteRealTrajectory(const json& request) {
   const json& resource = FindResource(request, "model.relation.ballistic_transition");
-  const double delta_t_s = RuntimeDeltaT(request, 0.05);
   traj::PredictionRequest prediction_request;
   prediction_request.initial_state = ReadDefaultInitialState(resource);
-  prediction_request.options = ReadPredictionOptions(resource, delta_t_s);
+  prediction_request.options = ReadPredictionOptions(resource);
   prediction_request.vehicle_profile = resource.value("vehicle_profile", "");
   prediction_request.environment_profile = resource.value("environment_profile", "");
   prediction_request.model_parameters = ReadModelParameters(resource);
@@ -617,6 +849,9 @@ json ExecuteRealTrajectory(const json& request) {
     typed_input = BallisticFrameFromJsonState(*input_state, typed_input);
   }
   const double input_time_s = prediction_request.initial_state.time_s;
+  const InternalIntegrationPlan integration_plan =
+      BuildIntegrationPlan(request, input_time_s, 0.05, true);
+  ApplyIntegrationPlan(prediction_request.options, integration_plan);
 
   auto predictor = traj::CreateTrajectoryPredictor();
   const traj::PredictionResult prediction_result =
@@ -626,24 +861,24 @@ json ExecuteRealTrajectory(const json& request) {
                              prediction_result.diagnostic);
   }
 
-  std::size_t selected_index = 0;
-  for (std::size_t i = 0; i < prediction_result.samples.size(); ++i) {
-    if (prediction_result.samples[i].state.time_s > input_time_s + 1.0e-9) {
-      selected_index = i;
-      break;
-    }
-  }
+  const std::size_t selected_index = SelectSampleAtOrAfter(
+      prediction_result.samples, integration_plan.target_time_s);
   const traj::TrajectorySample& selected = prediction_result.samples[selected_index];
   const double output_time_s = selected.state.time_s;
   const std::string object_id = request.value("object_id", "reentry_vehicle");
   FeOpReentryBallisticTransitionAtomicV1Input operator_input{};
   operator_input.state_current = typed_input;
   const auto typed_step = reentry_alg::BuildBallisticTransitionStep(
-      reentry_alg::BallisticTransitionStepInput{operator_input, delta_t_s},
+      reentry_alg::BallisticTransitionStepInput{
+          operator_input, integration_plan.requested_delta_t_s},
       BallisticFrameFromSample(selected));
   json state_next = BallisticStateJsonFromTypedFrame(
       typed_step.io.state_next, object_id, "FlightEnvTrajectory.lib",
       TrajectoryStateToJson(selected.state));
+  json typed_transition = TypedTransitionEvidence(typed_step);
+  const json integration_evidence =
+      IntegrationEvidence(integration_plan, output_time_s);
+  typed_transition["internal_integration"] = integration_evidence;
 
   json result = CommonResult(request, "executed");
   result.update(json{{"source", "FlightEnvTrajectory.lib"},
@@ -653,16 +888,18 @@ json ExecuteRealTrajectory(const json& request) {
                      {"input_time_s", input_time_s},
                      {"output_time_s", output_time_s},
                      {"delta_t_s", output_time_s - input_time_s},
-                     {"requested_delta_t_s", delta_t_s},
+                     {"requested_delta_t_s", integration_plan.requested_delta_t_s},
+                     {"internal_integration", integration_evidence},
                      {"used_previous_state", used_previous_state},
                      {"selected_sample_index", selected_index},
                      {"trajectory_sample_count", prediction_result.samples.size()},
                      {"trajectory_diagnostic", prediction_result.diagnostic},
-                     {"typed_transition", TypedTransitionEvidence(typed_step)},
+                     {"typed_transition", typed_transition},
                      {"outputs",
                       json{{"state.next", state_next},
                            {"trajectory.samples",
-                            SamplesToJson(prediction_result, object_id, 256)}}}});
+                            PublicSampleToJson(selected, object_id,
+                                               "FlightEnvTrajectory.lib")}}}});
   return result;
 }
 
@@ -747,11 +984,17 @@ json ExecuteDbReplay(const json& request) {
   const double fallback_output_time = RuntimeOutputTime(request, input_time_s + delta_t_s);
   const double output_time_s =
       input_state ? input_time_s + delta_t_s : fallback_output_time;
+  InternalIntegrationPlan integration_plan =
+      BuildIntegrationPlan(request, input_time_s, delta_t_s, false);
+  integration_plan.target_time_s = output_time_s;
+  integration_plan.public_output_time_s = output_time_s;
 
   const json selected = InterpolateReplaySample(samples, output_time_s);
   const std::string object_id = request.value("object_id", "reentry_vehicle");
   json state_next =
       BallisticStateFromReplaySample(selected, object_id, "database_replay");
+  const json integration_evidence =
+      IntegrationEvidence(integration_plan, output_time_s);
 
   json compact_samples = json::array();
   const std::size_t compact_count = std::min<std::size_t>(samples.size(), 256);
@@ -770,6 +1013,7 @@ json ExecuteDbReplay(const json& request) {
                      {"output_time_s", output_time_s},
                      {"delta_t_s", output_time_s - input_time_s},
                      {"requested_delta_t_s", delta_t_s},
+                     {"internal_integration", integration_evidence},
                      {"used_previous_state", used_previous_state},
                      {"sample_count", samples.size()},
                      {"interpolation", selected.value("interpolation", json{{"kind", "sample_or_clamp"}})},
@@ -885,7 +1129,8 @@ traj::PredictionRequest BuildRealSessionRequest(const json& request,
   const json& resource = FindResource(request, "model.relation.ballistic_transition");
   traj::PredictionRequest prediction_request;
   prediction_request.initial_state = ReadDefaultInitialState(resource);
-  prediction_request.options = ReadPredictionOptions(resource, 0.0);
+  prediction_request.options = ReadPredictionOptions(resource);
+  ApplyInternalStepPolicy(prediction_request.options, request);
   prediction_request.vehicle_profile = resource.value("vehicle_profile", "");
   prediction_request.environment_profile = resource.value("environment_profile", "");
   prediction_request.model_parameters = ReadModelParameters(resource);
@@ -967,7 +1212,11 @@ void InitializeRealTrajectorySession(AdapterHandle* handle,
 
 json ExecuteRealTrajectorySession(AdapterHandle* handle, const json& request) {
   DebugAdapter("ExecuteRealTrajectorySession: begin");
+  const json* external_selected_state = FindExternalSelectedState(request);
   const json* input_state = FindInputState(request);
+  if (external_selected_state != nullptr) {
+    input_state = external_selected_state;
+  }
   const bool has_input_state = input_state != nullptr;
   bool rebased_from_input_state = false;
   if (!handle->trajectory_session_initialized) {
@@ -990,13 +1239,15 @@ json ExecuteRealTrajectorySession(AdapterHandle* handle, const json& request) {
     }
   }
 
-  traj::TrajectoryStepOptions step_options;
-  step_options.delta_t_s = RuntimeDeltaT(request, 0.05);
-  step_options.max_internal_steps = 200000;
-  step_options.stop_at_impact = true;
   const traj::TrajectorySessionSnapshot before_step =
       handle->trajectory_session->Snapshot();
   const double input_time_s = before_step.current_sample.state.time_s;
+  const InternalIntegrationPlan integration_plan =
+      BuildIntegrationPlan(request, input_time_s, 0.05, true);
+  traj::TrajectoryStepOptions step_options;
+  step_options.delta_t_s = integration_plan.requested_delta_t_s;
+  step_options.max_internal_steps = 200000;
+  step_options.stop_at_impact = true;
   FeFrameReentryBallisticStateV1 typed_input =
       BallisticFrameFromSample(before_step.current_sample);
   if (input_state) {
@@ -1029,13 +1280,29 @@ json ExecuteRealTrajectorySession(AdapterHandle* handle, const json& request) {
       handle->trajectory_session->Snapshot();
   FeOpReentryBallisticTransitionAtomicV1Input operator_input{};
   operator_input.state_current = typed_input;
+  FeFrameReentryBallisticStateV1 output_candidate =
+      BallisticFrameFromSample(step.sample);
+  traj::TrajectoryState output_trajectory_state = step.sample.state;
+  bool output_rebased_to_external_state = false;
+  if (external_selected_state != nullptr &&
+      LooksLikeBallisticState(*external_selected_state)) {
+    output_candidate =
+        BallisticFrameFromJsonState(*external_selected_state, output_candidate);
+    PatchTrajectoryStateFromBallisticState(*external_selected_state,
+                                           output_trajectory_state);
+    output_rebased_to_external_state = true;
+  }
   const auto typed_step = reentry_alg::BuildBallisticTransitionStep(
       reentry_alg::BallisticTransitionStepInput{operator_input,
-                                                step_options.delta_t_s},
-      BallisticFrameFromSample(step.sample));
+                                                integration_plan.requested_delta_t_s},
+      output_candidate);
   json state_next = BallisticStateJsonFromTypedFrame(
       typed_step.io.state_next, object_id, "FlightEnvTrajectory.session",
-      TrajectoryStateToJson(step.sample.state));
+      TrajectoryStateToJson(output_trajectory_state));
+  json typed_transition = TypedTransitionEvidence(typed_step);
+  const json integration_evidence =
+      IntegrationEvidence(integration_plan, typed_step.output_time_s);
+  typed_transition["internal_integration"] = integration_evidence;
   json result = CommonResult(request, "executed");
   result.update(json{
       {"source", "FlightEnvTrajectory.lib"},
@@ -1047,14 +1314,16 @@ json ExecuteRealTrajectorySession(AdapterHandle* handle, const json& request) {
        rebased_from_input_state ? "input_driven_step" : "free_run_step"},
       {"execute_count", handle->counters["execute"]},
       {"input_time_s", input_time_s},
-      {"output_time_s", step.sample.state.time_s},
-      {"delta_t_s", step.sample.state.time_s - input_time_s},
-      {"requested_delta_t_s", step_options.delta_t_s},
+      {"output_time_s", typed_step.output_time_s},
+      {"delta_t_s", typed_step.output_time_s - input_time_s},
+      {"requested_delta_t_s", integration_plan.requested_delta_t_s},
+      {"internal_integration", integration_evidence},
+      {"output_rebased_to_external_state", output_rebased_to_external_state},
       {"phase_id", step.phase_id},
       {"step_index", step.step_index},
       {"finished", step.finished},
       {"trajectory_diagnostic", step.diagnostic},
-      {"typed_transition", TypedTransitionEvidence(typed_step)},
+      {"typed_transition", typed_transition},
       {"session_snapshot", SnapshotToJson(snapshot)},
       {"outputs",
        json{{"state.next", std::move(state_next)},
@@ -1108,6 +1377,10 @@ json ExecuteDbReplaySession(AdapterHandle* handle, const json& request) {
   }
   const double input_time_s = handle->replay_current_time_s;
   const double output_time_s = input_time_s + delta_t_s;
+  InternalIntegrationPlan integration_plan =
+      BuildIntegrationPlan(request, input_time_s, delta_t_s, false);
+  integration_plan.target_time_s = output_time_s;
+  integration_plan.public_output_time_s = output_time_s;
   const json selected = InterpolateReplaySample(handle->replay_samples,
                                                 output_time_s);
   handle->replay_current_time_s = selected.value("time", output_time_s);
@@ -1121,6 +1394,8 @@ json ExecuteDbReplaySession(AdapterHandle* handle, const json& request) {
         handle->replay_samples[i], object_id, "database_replay.session"));
   }
 
+  const json integration_evidence =
+      IntegrationEvidence(integration_plan, handle->replay_current_time_s);
   json result = CommonResult(request, "executed");
   result.update(json{
       {"source", "database_replay"},
@@ -1137,6 +1412,7 @@ json ExecuteDbReplaySession(AdapterHandle* handle, const json& request) {
       {"output_time_s", handle->replay_current_time_s},
       {"delta_t_s", handle->replay_current_time_s - input_time_s},
       {"requested_delta_t_s", delta_t_s},
+      {"internal_integration", integration_evidence},
       {"sample_count", handle->replay_samples.size()},
       {"interpolation",
        selected.value("interpolation", json{{"kind", "sample_or_clamp"}})},
@@ -1270,6 +1546,189 @@ int Call(AdapterHandle* handle,
   }
 }
 
+char* DuplicateCString(const std::string& text) {
+  char* out = new char[text.size() + 1];
+  std::memcpy(out, text.c_str(), text.size() + 1);
+  return out;
+}
+
+std::string CompactJsonText(const json& value) {
+  return value.dump(-1, ' ', false, json::error_handler_t::replace);
+}
+
+FeFrameReentryBallisticStateV1 ExtractStateNextFrame(const json& result) {
+  if (!result.contains("outputs") || !result.at("outputs").is_object() ||
+      !result.at("outputs").contains("state.next") ||
+      !result.at("outputs").at("state.next").is_object()) {
+    throw std::runtime_error("typed ABI v2 requires object output port state.next");
+  }
+  const double output_time_s = result.value("output_time_s", 0.0);
+  return BallisticFrameFromJsonState(result.at("outputs").at("state.next"),
+                                     EmptyBallisticFrame(output_time_s));
+}
+
+json TypedStateNextPlaceholder(const json& result) {
+  return json{{"representation", "typed_buffer_ref"},
+              {"port_id", "state.next"},
+              {"contract_id", "reentry.ballistic_state.v1"},
+              {"frame_contract", "StateSnapshot.v1"},
+              {"typed_schema_id", "reentry.ballistic_state.v1"},
+              {"typed_dto_name", "FeFrameReentryBallisticStateV1"},
+              {"typed_buffer_format", "fe_frame_reentry_ballistic_state_v1.binary.v1"},
+              {"output_time_s", result.value("output_time_s", 0.0)}};
+}
+
+bool TryReadTypedBallisticInput(
+    const flightenv::platform::AdapterTypedExecuteRequestV2* typed_request,
+    FeFrameReentryBallisticStateV1* out,
+    std::string* buffer_id) {
+  if (!typed_request || !out || !typed_request->inputs) {
+    return false;
+  }
+  for (std::uint64_t i = 0; i < typed_request->input_count; ++i) {
+    const flightenv::platform::AdapterTypedBufferView& input = typed_request->inputs[i];
+    const std::string schema = input.schema_id ? input.schema_id : "";
+    const std::string dto = input.dto_name ? input.dto_name : "";
+    if (schema != "reentry.ballistic_state.v1" ||
+        dto != "FeFrameReentryBallisticStateV1" ||
+        input.data == nullptr ||
+        input.byte_size < sizeof(FeFrameReentryBallisticStateV1)) {
+      continue;
+    }
+    std::memcpy(out, input.data, sizeof(FeFrameReentryBallisticStateV1));
+    if (buffer_id) {
+      *buffer_id = input.buffer_id ? input.buffer_id : "";
+    }
+    return true;
+  }
+  return false;
+}
+
+flightenv::platform::AdapterAbiStatus CallTypedExecute(
+    AdapterHandle* handle,
+    const flightenv::platform::AdapterTypedExecuteRequestV2* typed_request,
+    flightenv::platform::AdapterTypedExecuteResultV2* typed_result) {
+  try {
+    if (handle == nullptr || typed_request == nullptr || typed_result == nullptr) {
+      throw std::runtime_error("typed ABI v2 execute received null handle or request");
+    }
+    if (typed_request->abi_version == nullptr ||
+        std::string(typed_request->abi_version) != flightenv::platform::kAdapterTypedAbiVersion) {
+      throw std::runtime_error("unsupported typed ABI version");
+    }
+    if (!typed_request->allocator.allocate) {
+      throw std::runtime_error("typed ABI v2 requires runtime output allocator");
+    }
+    json request = ParseRequest(typed_request->request_json);
+    if (request.value("event", "") != "execute") {
+      throw std::runtime_error("typed ABI v2 currently supports execute event only");
+    }
+    FeFrameReentryBallisticStateV1 typed_state_input{};
+    std::string typed_state_input_buffer_id;
+    const bool used_typed_state_input =
+        TryReadTypedBallisticInput(
+            typed_request, &typed_state_input, &typed_state_input_buffer_id);
+    if (used_typed_state_input) {
+      if (!request.contains("payload") || !request.at("payload").is_object()) {
+        request["payload"] = json::object();
+      }
+      json state_current = BallisticStateJsonFromTypedFrame(
+          typed_state_input,
+          request.value("object_id", "reentry_vehicle"),
+          "typed_buffer_input",
+          json::object());
+      state_current["typed_buffer_input"] =
+          json{{"buffer_id", typed_state_input_buffer_id},
+               {"schema_id", "reentry.ballistic_state.v1"},
+               {"dto_name", "FeFrameReentryBallisticStateV1"}};
+      request["payload"]["state.current"] = std::move(state_current);
+    }
+
+    const json lifecycle_result = LifecycleResult(handle, request, "execute");
+    const FeFrameReentryBallisticStateV1 state_next =
+        ExtractStateNextFrame(lifecycle_result);
+
+    const json& node = RequireObject(request, "node");
+    const std::string node_id = node.value("node_id", "");
+    flightenv::platform::AdapterTypedBufferView allocation_request{};
+    allocation_request.node_id = node_id.c_str();
+    allocation_request.port_id = "state.next";
+    allocation_request.byte_size = sizeof(FeFrameReentryBallisticStateV1);
+    allocation_request.dtype = flightenv::platform::AdapterScalarDType::UInt8;
+    allocation_request.rank = 1;
+    allocation_request.shape[0] = sizeof(FeFrameReentryBallisticStateV1);
+    allocation_request.schema_id = "reentry.ballistic_state.v1";
+    allocation_request.dto_name = "FeFrameReentryBallisticStateV1";
+    allocation_request.layout_id = "reentry.ballistic_state.v1";
+    allocation_request.format = "fe_frame_reentry_ballistic_state_v1.binary.v1";
+
+    flightenv::platform::AdapterTypedBufferView allocated{};
+    const flightenv::platform::AdapterAbiStatus allocation_status =
+        typed_request->allocator.allocate(
+            typed_request->allocator.user, &allocation_request, &allocated);
+    if (allocation_status != flightenv::platform::AdapterAbiStatus::Ok ||
+        allocated.data == nullptr ||
+        allocated.byte_size < sizeof(FeFrameReentryBallisticStateV1)) {
+      throw std::runtime_error("runtime typed output allocation failed");
+    }
+    std::memcpy(allocated.data, &state_next, sizeof(FeFrameReentryBallisticStateV1));
+
+    json result = lifecycle_result;
+    result["outputs"]["state.next"] = TypedStateNextPlaceholder(result);
+    result["adapter_typed_abi_v2"] = true;
+    result["adapter_typed_input_count"] = typed_request->input_count;
+    result["adapter_typed_state_input_used"] = used_typed_state_input;
+    result["adapter_typed_state_input_buffer_id"] = typed_state_input_buffer_id;
+    result["adapter_typed_output_count"] = 1;
+
+    json response = Ok(std::move(result));
+    typed_result->abi_version = flightenv::platform::kAdapterTypedAbiVersion;
+    typed_result->response_json = DuplicateCString(CompactJsonText(response));
+    typed_result->outputs = new flightenv::platform::AdapterTypedBufferView[1];
+    typed_result->outputs[0] = allocated;
+    typed_result->outputs[0].buffer_id =
+        DuplicateCString(allocated.buffer_id ? allocated.buffer_id : "");
+    typed_result->outputs[0].node_id = nullptr;
+    typed_result->outputs[0].port_id = "state.next";
+    typed_result->outputs[0].schema_id = "reentry.ballistic_state.v1";
+    typed_result->outputs[0].dto_name = "FeFrameReentryBallisticStateV1";
+    typed_result->outputs[0].layout_id = "reentry.ballistic_state.v1";
+    typed_result->outputs[0].format = "fe_frame_reentry_ballistic_state_v1.binary.v1";
+    typed_result->outputs[0].flags =
+        flightenv::platform::AdapterTypedBufferFlagRuntimeOwned |
+        flightenv::platform::AdapterTypedBufferFlagReadOnly |
+        flightenv::platform::AdapterTypedBufferFlagHasShadowArtifact;
+    typed_result->output_count = 1;
+    return flightenv::platform::AdapterAbiStatus::Ok;
+  } catch (const std::exception& ex) {
+    if (typed_result != nullptr) {
+      typed_result->abi_version = flightenv::platform::kAdapterTypedAbiVersion;
+      typed_result->response_json = DuplicateCString(CompactJsonText(AdapterFail(ex.what())));
+      typed_result->outputs = nullptr;
+      typed_result->output_count = 0;
+    }
+    return flightenv::platform::AdapterAbiStatus::FatalError;
+  }
+}
+
+flightenv::platform::AdapterAbiStatus ReleaseTypedResult(
+    flightenv::platform::AdapterTypedExecuteResultV2* result) {
+  if (result == nullptr) {
+    return flightenv::platform::AdapterAbiStatus::Ok;
+  }
+  delete[] const_cast<char*>(result->response_json);
+  if (result->outputs != nullptr) {
+    for (std::uint64_t i = 0; i < result->output_count; ++i) {
+      delete[] const_cast<char*>(result->outputs[i].buffer_id);
+    }
+    delete[] result->outputs;
+  }
+  result->response_json = nullptr;
+  result->outputs = nullptr;
+  result->output_count = 0;
+  return flightenv::platform::AdapterAbiStatus::Ok;
+}
+
 #endif  // FLIGHTENV_BALLISTIC_ADAPTER_DLL
 
 #ifndef FLIGHTENV_BALLISTIC_ADAPTER_DLL
@@ -1377,6 +1836,21 @@ extern "C" __declspec(dllexport) int flightenv_adapter_execute_v1(
     std::uint64_t* response_json_size) {
   return Call(static_cast<AdapterHandle*>(handle), request_json, response_json,
               response_json_size, "execute");
+}
+
+extern "C" __declspec(dllexport) flightenv::platform::AdapterAbiStatus
+flightenv_adapter_execute_typed_v2(
+    void* handle,
+    const flightenv::platform::AdapterTypedExecuteRequestV2* request,
+    flightenv::platform::AdapterTypedExecuteResultV2* result) {
+  return CallTypedExecute(static_cast<AdapterHandle*>(handle), request, result);
+}
+
+extern "C" __declspec(dllexport) flightenv::platform::AdapterAbiStatus
+flightenv_adapter_release_typed_result_v2(
+    void*,
+    flightenv::platform::AdapterTypedExecuteResultV2* result) {
+  return ReleaseTypedResult(result);
 }
 
 extern "C" __declspec(dllexport) int flightenv_adapter_snapshot_v1(
