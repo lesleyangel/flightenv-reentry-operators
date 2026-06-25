@@ -1,4 +1,6 @@
 #include "FlightEnvPlatform/Adapter/AdapterAbi.hpp"
+#include "ReentryFieldOperatorCatalog.hpp"
+#include "ReentryFieldOperatorDispatch.hpp"
 #include "ReentryFieldTypedInputBridge.hpp"
 #include "ReentryFieldOperatorAlgorithms.hpp"
 
@@ -31,10 +33,11 @@
 namespace fs = std::filesystem;
 using json = nlohmann::json;
 namespace field_alg = flightenv::reentry::algorithms;
+namespace field_ops = flightenv::reentry::operators;
 
 namespace {
 
-constexpr const char* kBundleAdapterId = "adapter.reentry.field_bundle";
+constexpr const char* kBundleAdapterId = field_ops::kBundleAdapterId;
 
 struct FieldSpec {
   std::string field_name;
@@ -193,6 +196,7 @@ struct AdapterHandle {
 };
 
 using TypedInputContext = flightenv::reentry::adapter::TypedInputContext;
+using field_ops::PredictionResult;
 
 json LifecycleResult(AdapterHandle* handle,
                      const json& request,
@@ -1548,11 +1552,6 @@ json VectorSummaryEvidence(const std::vector<double>& input,
               {"output_count", output.size()},
               {"output_preview", PreviewValues(output)}};
 }
-
-struct PredictionResult {
-  std::vector<double> values;
-  json evidence;
-};
 
 PredictionResult PredictRelationCoefficients(const json& request,
                                              const std::string& field_name,
@@ -3857,93 +3856,28 @@ flightenv::platform::AdapterAbiStatus CallTypedExecute(
 
 json ExecuteOperator(const json& request,
                      const TypedInputContext* typed_inputs = nullptr) {
-  const std::string operator_id = NodeString(request, "operator_id");
-  json outputs = json::object();
-  if (operator_id == "reentry.aero_pressure_coef_transition.atomic.v1") {
-    PredictionResult predicted = PredictRelationCoefficients(request, "pressure", typed_inputs);
-    outputs["state.pressure.next"] =
-        CoefficientState("state.pressure.next", "reentry.aero_pressure_coef.v1",
-                         "pressure", predicted.values, request, predicted.evidence);
-  } else if (operator_id == "reentry.aero_heatflux_coef_transition.atomic.v1") {
-    PredictionResult predicted = PredictRelationCoefficients(request, "heatflux", typed_inputs);
-    outputs["state.heatflux.next"] =
-        CoefficientState("state.heatflux.next", "reentry.aero_heatflux_coef.v1",
-                         "heatflux", predicted.values, request, predicted.evidence);
-  } else if (operator_id == "reentry.structure_coef_transition.atomic.v1") {
-    PredictionResult strain_predicted = PredictRelationCoefficients(request, "strain", typed_inputs);
-    PredictionResult temperature_predicted =
-        PredictRelationCoefficients(request, "temperature", typed_inputs);
-    outputs["state.strain.next"] =
-        CoefficientState("state.strain.next", "reentry.structure_strain_coef.v1",
-                         "strain", strain_predicted.values, request, strain_predicted.evidence);
-    outputs["state.temperature.next"] =
-        CoefficientState("state.temperature.next", "reentry.structure_temperature_coef.v1",
-                         "temperature", temperature_predicted.values, request,
-                         temperature_predicted.evidence);
-  } else if (operator_id == "reentry.pod_reconstruct_pressure_field.atomic.v1") {
-    outputs["field.pressure"] =
-        ReconstructField(request, "pressure", "state.pressure.next", "field.pressure",
-                         "reentry.aero_pressure_field.v1", typed_inputs);
-  } else if (operator_id == "reentry.pod_reconstruct_heatflux_field.atomic.v1") {
-    outputs["field.heatflux"] =
-        ReconstructField(request, "heatflux", "state.heatflux.next", "field.heatflux",
-                         "reentry.aero_heatflux_field.v1", typed_inputs);
-  } else if (operator_id == "reentry.pod_reconstruct_strain_field.atomic.v1") {
-    outputs["field.strain"] =
-        ReconstructField(request, "strain", "state.strain.next", "field.strain",
-                         "reentry.structure_strain_field.v1", typed_inputs);
-  } else if (operator_id == "reentry.pod_reconstruct_temperature_field.atomic.v1") {
-    outputs["field.temperature"] =
-        ReconstructField(request, "temperature", "state.temperature.next", "field.temperature",
-                         "reentry.structure_temperature_field.v1", typed_inputs);
-  } else if (operator_id == "reentry.pressure_sensor_projection.atomic.v1") {
-    outputs["observation.pressure"] =
-        SensorObservation(request, "pressure", "state.pressure",
-                          "observation.pressure",
-                          "reentry.pressure_sensor_observation.v1", typed_inputs);
-  } else if (operator_id == "reentry.heatflux_sensor_projection.atomic.v1") {
-    outputs["observation.heatflux"] =
-        SensorObservation(request, "heatflux", "state.heatflux",
-                          "observation.heatflux",
-                          "reentry.heatflux_sensor_observation.v1", typed_inputs);
-  } else if (operator_id == "reentry.strain_sensor_projection.atomic.v1") {
-    outputs["observation.strain"] =
-        SensorObservation(request, "strain", "state.strain",
-                          "observation.strain",
-                          "reentry.strain_sensor_observation.v1", typed_inputs);
-  } else if (operator_id == "reentry.temperature_sensor_projection.atomic.v1") {
-    outputs["observation.temperature"] =
-        SensorObservation(request, "temperature", "state.temperature",
-                          "observation.temperature",
-                          "reentry.temperature_sensor_observation.v1", typed_inputs);
-  } else if (operator_id == "reentry.ballistic_observation.atomic.v1") {
-    outputs["observation.ballistic"] = BallisticObservation(request);
-  } else if (operator_id == "reentry.online_measurement_source.atomic.v1") {
-    outputs["observation.actual"] = OnlineMeasurementSource(request);
-  } else if (operator_id == "reentry.particle_filter.atomic.v1") {
-    outputs["state.posterior"] = ParticleFilterUpdate(request, typed_inputs);
-  } else if (operator_id == "reentry.structure_damage_accumulation.atomic.v1") {
-    outputs["field.damage.next"] = AccumulateStructureDamage(request);
-  } else if (operator_id == "reentry.tps_ablation_accumulation.atomic.v1") {
-    outputs["field.ablation.next"] = AccumulateTpsAblation(request);
-  } else if (operator_id == "reentry.shell_failure_decision.atomic.v1") {
-    outputs["qoi.shell_failure"] = ShellFailureDecision(request);
-  } else if (operator_id == "reentry.structure_failure_decision.atomic.v1") {
-    outputs["qoi.structure_failure"] = StructureFailureDecision(request);
-  } else if (operator_id == "reentry.vehicle_remaining_life_estimator.atomic.v1") {
-    outputs["qoi.remaining_life"] = VehicleRemainingLifeEstimate(request);
-    outputs["field.rul"] = VehicleRemainingLifeField(request);
-  } else {
-    throw std::runtime_error("unsupported field operator: " + operator_id);
-  }
-  return json{{"state", "executed"},
-              {"adapter_id", kBundleAdapterId},
-              {"operator_id", operator_id},
-              {"outputs", outputs},
-              {"output_ports", outputs.is_object() ? outputs.size() : 0},
-              {"field_bundle", g_bundle_context.Snapshot()},
-              {"typed_input", typed_inputs != nullptr ? TypedInputEvidence(*typed_inputs) : json::object()},
-              {"input_hash", Digest64(request.value("payload", json::object()))}};
+  const field_ops::FieldOperatorKernel kernel{
+      &PredictRelationCoefficients,
+      &CoefficientState,
+      &ReconstructField,
+      &SensorObservation,
+      &BallisticObservation,
+      &OnlineMeasurementSource,
+      &ParticleFilterUpdate,
+      &AccumulateStructureDamage,
+      &AccumulateTpsAblation,
+      &ShellFailureDecision,
+      &StructureFailureDecision,
+      &VehicleRemainingLifeEstimate,
+      &VehicleRemainingLifeField,
+  };
+  json result = field_ops::ExecuteFieldOperator(
+      field_ops::FieldOperatorExecutionContext(request, typed_inputs, kernel));
+  result["field_bundle"] = g_bundle_context.Snapshot();
+  result["typed_input"] =
+      typed_inputs != nullptr ? TypedInputEvidence(*typed_inputs) : json::object();
+  result["input_hash"] = Digest64(request.value("payload", json::object()));
+  return result;
 }
 
 json LifecycleResult(AdapterHandle* handle,
@@ -3957,26 +3891,7 @@ json LifecycleResult(AdapterHandle* handle,
     return json{{"adapter_id", kBundleAdapterId},
                 {"execution_kind", "plugin_dll"},
                 {"adapter_protocol", "dll_abi.v1"},
-                {"supported_operator_ids",
-                 json::array({"reentry.aero_pressure_coef_transition.atomic.v1",
-                              "reentry.aero_heatflux_coef_transition.atomic.v1",
-                              "reentry.structure_coef_transition.atomic.v1",
-                              "reentry.pod_reconstruct_pressure_field.atomic.v1",
-                              "reentry.pod_reconstruct_heatflux_field.atomic.v1",
-                              "reentry.pod_reconstruct_strain_field.atomic.v1",
-                              "reentry.pod_reconstruct_temperature_field.atomic.v1",
-                              "reentry.pressure_sensor_projection.atomic.v1",
-                              "reentry.heatflux_sensor_projection.atomic.v1",
-                              "reentry.strain_sensor_projection.atomic.v1",
-                              "reentry.temperature_sensor_projection.atomic.v1",
-                              "reentry.ballistic_observation.atomic.v1",
-                              "reentry.online_measurement_source.atomic.v1",
-                              "reentry.particle_filter.atomic.v1",
-                              "reentry.structure_damage_accumulation.atomic.v1",
-                              "reentry.tps_ablation_accumulation.atomic.v1",
-                              "reentry.shell_failure_decision.atomic.v1",
-                              "reentry.structure_failure_decision.atomic.v1",
-                              "reentry.vehicle_remaining_life_estimator.atomic.v1"})},
+                {"supported_operator_ids", field_ops::SupportedFieldOperatorIdsJson()},
                 {"thread_safety", "host_serialized_shared_context"},
                 {"initialization_scope", "dll_bundle_shared_context"}};
   }

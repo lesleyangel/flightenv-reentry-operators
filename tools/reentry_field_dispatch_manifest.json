@@ -1,0 +1,146 @@
+{
+  "schema_version": "flightenv.operator_bundle_dispatch_manifest.v1",
+  "adapter_id": "adapter.reentry.field_bundle",
+  "spec_adapter_ids": [
+    "adapter.reentry.aero_pressure_coef_transition",
+    "adapter.reentry.aero_heatflux_coef_transition",
+    "adapter.reentry.structure_coef_transition",
+    "adapter.reentry.pod_reconstruct_pressure",
+    "adapter.reentry.pod_reconstruct_heatflux",
+    "adapter.reentry.pod_reconstruct_strain",
+    "adapter.reentry.pod_reconstruct_temperature",
+    "adapter.reentry.pressure_sensor_projection",
+    "adapter.reentry.heatflux_sensor_projection",
+    "adapter.reentry.strain_sensor_projection",
+    "adapter.reentry.temperature_sensor_projection",
+    "adapter.reentry.ballistic_observation",
+    "adapter.reentry.online_measurement_source",
+    "adapter.reentry.particle_filter",
+    "adapter.reentry.structure_damage_accumulation",
+    "adapter.reentry.tps_ablation_accumulation",
+    "adapter.reentry.shell_failure_decision",
+    "adapter.reentry.structure_failure_decision",
+    "adapter.reentry.vehicle_remaining_life_estimator"
+  ],
+  "namespace": "flightenv::reentry::operators",
+  "output_base": "src/operators",
+  "catalog_header_name": "generated/ReentryFieldOperatorCatalog.generated.hpp",
+  "dispatch_cpp_name": "generated/ReentryFieldOperatorDispatch.generated.cpp",
+  "dispatch_public_header": "ReentryFieldOperatorDispatch.hpp",
+  "operators": [
+    {
+      "operator_id": "reentry.aero_pressure_coef_transition.atomic.v1",
+      "header": "reentry_field/AeroPressureCoefTransitionOperator.hpp",
+      "id_symbol": "kAeroPressureCoefTransitionOperatorId",
+      "execute_symbol": "ExecuteAeroPressureCoefTransition"
+    },
+    {
+      "operator_id": "reentry.aero_heatflux_coef_transition.atomic.v1",
+      "header": "reentry_field/AeroHeatfluxCoefTransitionOperator.hpp",
+      "id_symbol": "kAeroHeatfluxCoefTransitionOperatorId",
+      "execute_symbol": "ExecuteAeroHeatfluxCoefTransition"
+    },
+    {
+      "operator_id": "reentry.structure_coef_transition.atomic.v1",
+      "header": "reentry_field/StructureCoefTransitionOperator.hpp",
+      "id_symbol": "kStructureCoefTransitionOperatorId",
+      "execute_symbol": "ExecuteStructureCoefTransition"
+    },
+    {
+      "operator_id": "reentry.pod_reconstruct_pressure_field.atomic.v1",
+      "header": "reentry_field/PodReconstructPressureFieldOperator.hpp",
+      "id_symbol": "kPodReconstructPressureFieldOperatorId",
+      "execute_symbol": "ExecutePodReconstructPressureField"
+    },
+    {
+      "operator_id": "reentry.pod_reconstruct_heatflux_field.atomic.v1",
+      "header": "reentry_field/PodReconstructHeatfluxFieldOperator.hpp",
+      "id_symbol": "kPodReconstructHeatfluxFieldOperatorId",
+      "execute_symbol": "ExecutePodReconstructHeatfluxField"
+    },
+    {
+      "operator_id": "reentry.pod_reconstruct_strain_field.atomic.v1",
+      "header": "reentry_field/PodReconstructStrainFieldOperator.hpp",
+      "id_symbol": "kPodReconstructStrainFieldOperatorId",
+      "execute_symbol": "ExecutePodReconstructStrainField"
+    },
+    {
+      "operator_id": "reentry.pod_reconstruct_temperature_field.atomic.v1",
+      "header": "reentry_field/PodReconstructTemperatureFieldOperator.hpp",
+      "id_symbol": "kPodReconstructTemperatureFieldOperatorId",
+      "execute_symbol": "ExecutePodReconstructTemperatureField"
+    },
+    {
+      "operator_id": "reentry.pressure_sensor_projection.atomic.v1",
+      "header": "reentry_field/PressureSensorProjectionOperator.hpp",
+      "id_symbol": "kPressureSensorProjectionOperatorId",
+      "execute_symbol": "ExecutePressureSensorProjection"
+    },
+    {
+      "operator_id": "reentry.heatflux_sensor_projection.atomic.v1",
+      "header": "reentry_field/HeatfluxSensorProjectionOperator.hpp",
+      "id_symbol": "kHeatfluxSensorProjectionOperatorId",
+      "execute_symbol": "ExecuteHeatfluxSensorProjection"
+    },
+    {
+      "operator_id": "reentry.strain_sensor_projection.atomic.v1",
+      "header": "reentry_field/StrainSensorProjectionOperator.hpp",
+      "id_symbol": "kStrainSensorProjectionOperatorId",
+      "execute_symbol": "ExecuteStrainSensorProjection"
+    },
+    {
+      "operator_id": "reentry.temperature_sensor_projection.atomic.v1",
+      "header": "reentry_field/TemperatureSensorProjectionOperator.hpp",
+      "id_symbol": "kTemperatureSensorProjectionOperatorId",
+      "execute_symbol": "ExecuteTemperatureSensorProjection"
+    },
+    {
+      "operator_id": "reentry.ballistic_observation.atomic.v1",
+      "header": "reentry_field/BallisticObservationOperator.hpp",
+      "id_symbol": "kBallisticObservationOperatorId",
+      "execute_symbol": "ExecuteBallisticObservation"
+    },
+    {
+      "operator_id": "reentry.online_measurement_source.atomic.v1",
+      "header": "reentry_field/OnlineMeasurementSourceOperator.hpp",
+      "id_symbol": "kOnlineMeasurementSourceOperatorId",
+      "execute_symbol": "ExecuteOnlineMeasurementSource"
+    },
+    {
+      "operator_id": "reentry.particle_filter.atomic.v1",
+      "header": "reentry_field/ParticleFilterOperator.hpp",
+      "id_symbol": "kParticleFilterOperatorId",
+      "execute_symbol": "ExecuteParticleFilter"
+    },
+    {
+      "operator_id": "reentry.structure_damage_accumulation.atomic.v1",
+      "header": "reentry_field/StructureDamageAccumulationOperator.hpp",
+      "id_symbol": "kStructureDamageAccumulationOperatorId",
+      "execute_symbol": "ExecuteStructureDamageAccumulation"
+    },
+    {
+      "operator_id": "reentry.tps_ablation_accumulation.atomic.v1",
+      "header": "reentry_field/TpsAblationAccumulationOperator.hpp",
+      "id_symbol": "kTpsAblationAccumulationOperatorId",
+      "execute_symbol": "ExecuteTpsAblationAccumulation"
+    },
+    {
+      "operator_id": "reentry.shell_failure_decision.atomic.v1",
+      "header": "reentry_field/ShellFailureDecisionOperator.hpp",
+      "id_symbol": "kShellFailureDecisionOperatorId",
+      "execute_symbol": "ExecuteShellFailureDecision"
+    },
+    {
+      "operator_id": "reentry.structure_failure_decision.atomic.v1",
+      "header": "reentry_field/StructureFailureDecisionOperator.hpp",
+      "id_symbol": "kStructureFailureDecisionOperatorId",
+      "execute_symbol": "ExecuteStructureFailureDecision"
+    },
+    {
+      "operator_id": "reentry.vehicle_remaining_life_estimator.atomic.v1",
+      "header": "reentry_field/VehicleRemainingLifeEstimatorOperator.hpp",
+      "id_symbol": "kVehicleRemainingLifeEstimatorOperatorId",
+      "execute_symbol": "ExecuteVehicleRemainingLifeEstimator"
+    }
+  ]
+}

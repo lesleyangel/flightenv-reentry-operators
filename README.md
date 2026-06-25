@@ -35,11 +35,35 @@ field/sensor assets:
 - `reentry.heatflux_sensor_projection.atomic.v1`
 - `reentry.strain_sensor_projection.atomic.v1`
 - `reentry.temperature_sensor_projection.atomic.v1`
+- `reentry.ballistic_observation.atomic.v1`
+- `reentry.online_measurement_source.atomic.v1`
+- `reentry.particle_filter.atomic.v1`
+- `reentry.structure_damage_accumulation.atomic.v1`
+- `reentry.tps_ablation_accumulation.atomic.v1`
+- `reentry.shell_failure_decision.atomic.v1`
+- `reentry.structure_failure_decision.atomic.v1`
+- `reentry.vehicle_remaining_life_estimator.atomic.v1`
 
 The Runtime Host serializes calls across the same DLL boundary for the current
 MVP. This keeps shared initialization deterministic and avoids requiring every
 legacy model loader to be reentrant before the real BPNN/POD internals are moved
 behind the AtomicOperator interface.
+
+## ReentryFieldOperators 源码拆分约定
+
+`ReentryFieldOperators.cpp` 只保留 DLL ABI、生命周期、模型加载、共享资源上下文和底层 kernel
+函数，不再直接堆放每个逻辑算子的执行分支。
+
+新增或调整 field 算子时按下面的边界放置：
+
+- 每个逻辑算子必须有一个独立接口头文件，放在 `src/operators/reentry_field/*.hpp`。
+- 算子实现按职责分组放在 `src/operators/*Operators.cpp`，当前分为状态转移、POD 重构、观测、滤波、健康/QoI。
+- `src/operators/ReentryFieldOperatorRuntime.hpp` 定义共享执行上下文和 kernel 函数表，算子实现只通过这个上下文调用旧模型能力。
+- `tools/reentry_field_dispatch_manifest.json` 维护 DLL 实现清单，声明每个 operator id 对应的头文件、id 常量和执行函数。
+- `tools/generate_field_operator_dispatch.ps1` 调用 PDK 生成 `src/operators/generated/*`，并审计对象包 spec 与 DLL 实现清单是否一致。
+- `src/operators/ReentryFieldOperatorCatalog.*` 只包装 generated catalog，对外提供 operator id 列表。
+- `src/operators/generated/ReentryFieldOperatorDispatch.generated.cpp` 负责 `operator_id` 到执行函数的注册表式分发，不承载算法逻辑。
+- 新文件必须加入 manifest；构建脚本会自动生成 dispatch/catalog 并更新 VS 工程中的 generated 文件。
 
 Build:
 

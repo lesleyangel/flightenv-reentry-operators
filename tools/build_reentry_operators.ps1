@@ -77,6 +77,27 @@ function Normalize-ProcessPathEnvironment {
     }
 }
 
+function Copy-GeneratedDependencyIfChanged {
+    param(
+        [Parameter(Mandatory = $true)][string]$SourcePath,
+        [Parameter(Mandatory = $true)][string]$DestinationPath
+    )
+
+    if (Test-Path -LiteralPath $DestinationPath -PathType Leaf) {
+        $sourceItem = Get-Item -LiteralPath $SourcePath
+        $destinationItem = Get-Item -LiteralPath $DestinationPath
+        if ($sourceItem.Length -eq $destinationItem.Length) {
+            $sourceHash = (Get-FileHash -LiteralPath $SourcePath -Algorithm SHA256).Hash
+            $destinationHash = (Get-FileHash -LiteralPath $DestinationPath -Algorithm SHA256).Hash
+            if ($sourceHash -eq $destinationHash) {
+                return
+            }
+        }
+    }
+
+    Copy-Item -LiteralPath $SourcePath -Destination $DestinationPath -Force
+}
+
 function Copy-LegacyRuntimeAliases {
     param(
         [Parameter(Mandatory = $true)][string]$RuntimeSourceRoot,
@@ -97,7 +118,7 @@ function Copy-LegacyRuntimeAliases {
         $sourceDll = Join-Path $RuntimeSourceRoot $alias.Source
         $targetDll = Join-Path $OutputDirectory $alias.Target
         if (Test-Path -LiteralPath $sourceDll -PathType Leaf) {
-            Copy-Item -LiteralPath $sourceDll -Destination $targetDll -Force
+            Copy-GeneratedDependencyIfChanged -SourcePath $sourceDll -DestinationPath $targetDll
         }
     }
 }
@@ -123,7 +144,7 @@ function Copy-ThirdPartyRuntimeDlls {
     foreach ($dll in $runtimeDlls) {
         $sourceDll = Join-Path $dll.Root $dll.Name
         if (Test-Path -LiteralPath $sourceDll -PathType Leaf) {
-            Copy-Item -LiteralPath $sourceDll -Destination (Join-Path $OutputDirectory $dll.Name) -Force
+            Copy-GeneratedDependencyIfChanged -SourcePath $sourceDll -DestinationPath (Join-Path $OutputDirectory $dll.Name)
         }
     }
 }
@@ -179,6 +200,17 @@ if (-not (Test-Path -LiteralPath $objectPackageRoot -PathType Container)) {
     --out-dir $TypedDtoRoot
 if ($LASTEXITCODE -ne 0) {
     throw "TypedDTO codegen failed with exit code $LASTEXITCODE"
+}
+
+$fieldDispatchGenerator = Join-Path $repoRoot 'tools\generate_field_operator_dispatch.ps1'
+if (-not (Test-Path -LiteralPath $fieldDispatchGenerator -PathType Leaf)) {
+    throw "Field operator dispatch generator not found: $fieldDispatchGenerator"
+}
+& powershell -NoProfile -ExecutionPolicy Bypass -File $fieldDispatchGenerator `
+    -WorkspaceRoot $workspaceHome `
+    -Python $Python
+if ($LASTEXITCODE -ne 0) {
+    throw "Field operator dispatch codegen failed with exit code $LASTEXITCODE"
 }
 
 $legacyLibArch = if ($Platform -eq 'x64') { 'win64' } else { 'win32' }

@@ -81,7 +81,7 @@
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
       <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;NOMINMAX;REENTRY_FIELD_OPERATORS_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>$(MSBuildThisFileDirectory)..\src\algorithms;$(MSBuildThisFileDirectory)..\src\adapter;$(FlightEnvTypedDtoRoot)\include\flightenv_typed_dto;$(MSBuildThisFileDirectory)..\..\flightenv-platform-pdk\include;$(FlightEnvSharedDepsRoot)\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(MSBuildThisFileDirectory)..\src\algorithms;$(MSBuildThisFileDirectory)..\src\adapter;$(MSBuildThisFileDirectory)..\src\operators;$(MSBuildThisFileDirectory)..\src\operators\reentry_field;$(FlightEnvTypedDtoRoot)\include\flightenv_typed_dto;$(MSBuildThisFileDirectory)..\..\flightenv-platform-pdk\include;$(FlightEnvSharedDepsRoot)\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)'=='Debug'">
@@ -99,10 +99,40 @@
   <ItemGroup>
     <ClCompile Include="..\src\algorithms\ReentryFieldOperatorAlgorithms.cpp" />
     <ClCompile Include="..\src\adapter\ReentryFieldTypedInputBridge.cpp" />
+    <ClCompile Include="..\src\operators\ReentryFieldFilteringOperators.cpp" />
+    <ClCompile Include="..\src\operators\ReentryFieldHealthQoiOperators.cpp" />
+    <ClCompile Include="..\src\operators\ReentryFieldObservationOperators.cpp" />
+    <ClCompile Include="..\src\operators\ReentryFieldOperatorCatalog.cpp" />
+    <ClCompile Include="..\src\operators\generated\ReentryFieldOperatorDispatch.generated.cpp" />
+    <ClCompile Include="..\src\operators\ReentryFieldReconstructionOperators.cpp" />
+    <ClCompile Include="..\src\operators\ReentryFieldStateTransitionOperators.cpp" />
     <ClCompile Include="ReentryFieldOperators.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\src\adapter\ReentryFieldTypedInputBridge.hpp" />
+    <ClInclude Include="..\src\operators\ReentryFieldOperatorCatalog.hpp" />
+    <ClInclude Include="..\src\operators\ReentryFieldOperatorDispatch.hpp" />
+    <ClInclude Include="..\src\operators\ReentryFieldOperatorRuntime.hpp" />
+    <ClInclude Include="..\src\operators\generated\ReentryFieldOperatorCatalog.generated.hpp" />
+    <ClInclude Include="..\src\operators\reentry_field\AeroHeatfluxCoefTransitionOperator.hpp" />
+    <ClInclude Include="..\src\operators\reentry_field\AeroPressureCoefTransitionOperator.hpp" />
+    <ClInclude Include="..\src\operators\reentry_field\BallisticObservationOperator.hpp" />
+    <ClInclude Include="..\src\operators\reentry_field\HeatfluxSensorProjectionOperator.hpp" />
+    <ClInclude Include="..\src\operators\reentry_field\OnlineMeasurementSourceOperator.hpp" />
+    <ClInclude Include="..\src\operators\reentry_field\ParticleFilterOperator.hpp" />
+    <ClInclude Include="..\src\operators\reentry_field\PodReconstructHeatfluxFieldOperator.hpp" />
+    <ClInclude Include="..\src\operators\reentry_field\PodReconstructPressureFieldOperator.hpp" />
+    <ClInclude Include="..\src\operators\reentry_field\PodReconstructStrainFieldOperator.hpp" />
+    <ClInclude Include="..\src\operators\reentry_field\PodReconstructTemperatureFieldOperator.hpp" />
+    <ClInclude Include="..\src\operators\reentry_field\PressureSensorProjectionOperator.hpp" />
+    <ClInclude Include="..\src\operators\reentry_field\ShellFailureDecisionOperator.hpp" />
+    <ClInclude Include="..\src\operators\reentry_field\StrainSensorProjectionOperator.hpp" />
+    <ClInclude Include="..\src\operators\reentry_field\StructureCoefTransitionOperator.hpp" />
+    <ClInclude Include="..\src\operators\reentry_field\StructureDamageAccumulationOperator.hpp" />
+    <ClInclude Include="..\src\operators\reentry_field\StructureFailureDecisionOperator.hpp" />
+    <ClInclude Include="..\src\operators\reentry_field\TemperatureSensorProjectionOperator.hpp" />
+    <ClInclude Include="..\src\operators\reentry_field\TpsAblationAccumulationOperator.hpp" />
+    <ClInclude Include="..\src\operators\reentry_field\VehicleRemainingLifeEstimatorOperator.hpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets" />
