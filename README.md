@@ -130,3 +130,26 @@ Current Phase 2 TypedDTO trial:
   - adapter wrapper: `ReentryBallisticAdapters/ReentryBallisticAdapters.cpp`
   - typed core: `src/algorithms/ReentryBallisticTransitionAlgorithm.*`
   - typed DTO: `FeFrameReentryBallisticStateV1`
+
+## Production Operator Development
+
+New operator development should follow the PDK guide and the reentry-specific
+worked example:
+
+```text
+..\flightenv-platform-pdk\docs\operator_developer_guide.md
+docs\reentry_new_operator_example.md
+```
+
+For this package, the shortest production release gate is:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass `
+  -File .\tools\run_reentry_operator_release_gate.ps1 `
+  -RuntimeAcceptanceFutureMaxIterations 30
+```
+
+The gate validates the PDK, validates the object package, audits production
+operator maturity, audits the validation pack, builds this operator package,
+checks the typed adapter boundary, and runs the real-object online-to-RUL smoke
+unless `-SkipRuntimeAcceptance` is supplied.
