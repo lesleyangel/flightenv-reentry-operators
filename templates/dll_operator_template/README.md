@@ -1,8 +1,10 @@
 # DLL 算子开发模板
 
-> 当前模板已进入 Gate 2 形态：`generated/` 下的 binding、dispatch、exports 和 test skeleton
-> 由 PDK 生成器产生；手写代码主要保留在 adapter 生命周期和 `src/Operators/*Operator.cpp`
-> 的算法/DTO binding 区域。重新生成请运行 `tools/generate_demo_operator_codegen.ps1`。
+> 当前模板已进入 Gate 3 形态：`generated/` 下的 binding、dispatch、exports 和 test skeleton
+> 由 PDK 生成器产生；typed buffer / DTO bridge / operator route helper 已上收到
+> `flightenv-platform-pdk/include/FlightEnvPlatform/Adapter/`。手写代码主要保留在
+> adapter 生命周期和 `src/Operators/*Operator.cpp` 的算法/DTO binding 区域。
+> 重新生成请运行 `tools/generate_demo_operator_codegen.ps1`。
 
 这个目录是给“单独写一个平台 DLL 算子包”用的复制模板。它不自动参与当前
 `flightenv-reentry-operators` 主工程构建，也不影响现有 `ReentryFieldOperators.dll`。
@@ -20,8 +22,9 @@
 | --- | --- | --- | --- |
 | DLL 导出层 | `src/DllExports/DemoOperatorDllExports.cpp` | 固定 `flightenv_adapter_*` 导出函数，把调用转给 Adapter 层 | 不写算法、不解析资源、不改函数名 |
 | Adapter 层 | `include/DemoAdapter.hpp`、`src/Adapter/DemoAdapter.cpp` | DLL 生命周期、资源初始化、typed execute 路由、共享状态 | 不堆每个算子的核心算法 |
-| typed buffer 工具层 | `DemoTypedBufferUtils.*` | 端口查找、Runtime allocator 调用、结果描述符创建和释放 | 不抽象某一类算子、不写物理算法 |
-| DTO bridge 层 | `DemoTypedDtoBridge.hpp` | 把 typed buffer 映射成 PDK 生成 DTO；为输出 DTO 申请 buffer | 不写具体算法、不关心 DTO 字段含义 |
+| PDK typed buffer helper | `FlightEnvPlatform/Adapter/TypedBufferUtils.hpp` | 端口查找、Runtime allocator 调用、结果描述符创建和释放 | 不抽象某一类算子、不写物理算法 |
+| PDK DTO bridge | `FlightEnvPlatform/Adapter/TypedDtoBridge.hpp` | 把 typed buffer 映射成 PDK 生成 DTO；为输出 DTO 申请 buffer | 不写具体算法、不关心 DTO 字段含义 |
+| PDK route helper | `FlightEnvPlatform/Adapter/OperatorLifecycle.hpp` | 生成 dispatch 的 operator_id 路由和 result release 路由 | 不写对象语义、不解析高频端口数据 |
 | 具体算子层 | `include/DemoScalar*Operator.hpp`、`src/Operators/DemoScalar*Operator.cpp` | 本算子的 DTO 绑定、执行脉络、算法核心 | 不导出 DLL ABI、不直接处理 raw data 指针 |
 
 最重要的一点：**每个新算子至少一个独立 `.hpp/.cpp`**。只把端口查找、buffer 申请、DTO 映射、结果释放这类更抽象的桥接工具提取出去；不要针对 demo 的“一元标量算子”再做一层抽象。不要把多个算子的算法都塞进
@@ -35,7 +38,7 @@ workflow node.operator_id
   -> adapter_registries/*.json 找到 DemoOperatorDll.dll
   -> Runtime LoadLibrary(DLL)
   -> GetProcAddress("flightenv_adapter_execute_typed_v2")
-  -> DemoAdapter.cpp 根据 operator_id 路由
+  -> generated dispatch route table 根据 operator_id 路由
   -> src/Operators/DemoScalarDoubleOperator.cpp 或 DemoScalarSquareOperator.cpp
 ```
 
@@ -45,8 +48,9 @@ workflow node.operator_id
 对象包 JSON：告诉平台“有哪些算子、端口、数据结构、DLL 在哪”
 DllExports：平台真正能找到的 C 函数入口，名字固定，不写算法
 Adapter：DLL 内部总调度，负责初始化、状态、按 operator_id 分发到具体算子
-TypedBufferUtils：平台 typed buffer 小工具，负责查输入、申请输出、设置结果
-TypedDtoBridge：把 typed buffer 安全映射成结构体 DTO
+PDK TypedBufferUtils：平台 typed buffer 小工具，负责查输入、申请输出、设置结果
+PDK TypedDtoBridge：把 typed buffer 安全映射成结构体 DTO
+PDK OperatorLifecycle：生成 route table 用它做精确 operator_id 匹配和释放路由
 具体 Operator：每个算子自己的 DTO 绑定、执行流程和算法核心
 ```
 
@@ -70,10 +74,10 @@ flightenv_adapter_execute_typed_v2
 | `object_package_fragments/adapter_registries/*.json` | DLL 注册表。告诉 Runtime 某个 adapter_id 对应哪个 DLL。 | 新 DLL 要改；同 DLL 加算子通常不用新增。 |
 | `src/DllExports/DemoOperatorDllExports.cpp` | DLL 对外 C ABI。Runtime 只认识这里的 `flightenv_adapter_*`。 | 基本不动，除非平台 ABI 升级。 |
 | `include/DemoAdapter.hpp` | DLL 共享状态和 Adapter 内部函数声明。 | 改 `kAdapterId`，按需给 `DemoAdapterHandle` 加模型句柄、资源缓存。 |
-| `src/Adapter/DemoAdapter.cpp` | DLL 内部总调度。生命周期处理、JSON fallback、typed execute 路由。 | 多加一个算子时，在 `ExecuteTyped` 加一条 operator_id 路由。 |
-| `include/DemoTypedBufferUtils.hpp` | 更抽象的 typed buffer 工具声明。 | 通常不动；除非平台 typed buffer ABI 或通用内存策略变化。 |
-| `src/Operators/DemoTypedBufferUtils.cpp` | 更抽象的 typed buffer 工具实现。查输入、申请输出、设置 result、释放描述符。 | 通常不动。 |
-| `include/DemoTypedDtoBridge.hpp` | 泛型 DTO bridge。把 typed buffer 映射成 `T`，并为输出 `T` 申请 buffer。 | 通常不动；不同结构体类型靠模板参数 `T`。 |
+| `src/Adapter/DemoAdapter.cpp` | DLL 内部总调度。生命周期处理、JSON fallback、typed execute 转发。 | 通常不再手写算子分发表，生成 dispatch 负责路由。 |
+| `FlightEnvPlatform/Adapter/TypedBufferUtils.hpp` | PDK 公共 typed buffer 工具。查输入、申请输出、设置 result、释放描述符。 | 通常不动；除非平台 typed buffer ABI 或通用内存策略变化。 |
+| `FlightEnvPlatform/Adapter/TypedDtoBridge.hpp` | PDK 公共 DTO bridge。把 typed buffer 映射成 `T`，并为输出 `T` 申请 buffer。 | 通常不动；不同结构体类型靠模板参数 `T`。 |
+| `FlightEnvPlatform/Adapter/OperatorLifecycle.hpp` | PDK 公共 route helper。生成 dispatch 用它按 operator_id 精确匹配。 | 通常不动。 |
 | `include/DemoGeneratedDtos.hpp` | 模拟 PDK 生成 DTO。真实项目用 PDK 生成头替代。 | 模板演示用，真实算子不手写。 |
 | `include/DemoScalarDoubleOperator.hpp` | 乘二算子的端口、schema、DTO、函数声明。 | 复制成你的算子头文件，然后改常量。 |
 | `src/Operators/DemoScalarDoubleOperator.cpp` | 乘二算子的 DTO 绑定、执行流程和算法核心。 | 复制成你的算子实现，然后改 DTO 绑定和 `RunXXXAlgorithm`。 |
@@ -111,20 +115,20 @@ flightenv_adapter_execute_typed_v2
 | `DestroyAdapterHandle` | `delete DemoAdapterHandle`，释放 DLL 内部状态。 | 如果 handle 里有模型/文件句柄，要补释放。 |
 | `HandleLifecycleCall` | 统一处理 describe/resolve/initialize/warmup/snapshot/flush/shutdown。 | 真接模型时会改，加载资源和模型放这里。 |
 | `ExecuteJsonFallback` | JSON 执行兼容入口，目前只返回提示。 | 通常不承载高频算法。 |
-| `ExecuteTyped` | typed 执行入口，根据 `operator_id` 选择具体算子。 | 加新算子时要加一条路由。 |
-| `ReleaseTypedResult` | 根据返回结果选择对应 release。 | 加特殊算子时可能要补分支。 |
+| `ExecuteTyped` | typed 执行入口，转给 PDK 生成的 route table。 | 加新算子时重新运行 codegen，不手改路由。 |
+| `ReleaseTypedResult` | 转给 PDK 生成的 release route table。 | 加新算子时重新运行 codegen，不手改路由。 |
 | `WriteJsonResponse` | 把 JSON 写进 Runtime 提供的 buffer。 | helper，通常不动。 |
 | `LifecycleJson` | 生成生命周期返回 JSON。 | 能力描述变多时可改。 |
-| `TextContains` | 最小模板路由用的字符串查找。 | 生产版可替换为结构化 operator_id 字段。 |
+| `OperatorLifecycle` route helper | 对低频 envelope 里的 `operator_id` 做精确字段匹配。 | 平台 ABI 升级时优先在 PDK helper 中替换。 |
 
-### 3. `DemoTypedBufferUtils.*`
+### 3. `FlightEnvPlatform/Adapter/TypedBufferUtils.hpp`
 
 这是 **更底层的 typed buffer 工具层**。它不抽象“一元标量算子”，也不规定算子族。
 它只处理平台 typed buffer 层面稳定的共同动作。
 
 | 名字 | 作用 | 开发者通常改不改 |
 | --- | --- | --- |
-| `DemoInputBufferQuery` | 描述要查找的输入端口、schema、dtype 和最小字节数。 | 具体算子会创建自己的 query。 |
+| `TypedBufferQuery` | 描述要查找的输入端口、schema、dtype 和最小字节数。 | 具体算子会创建自己的 query。 |
 | `FindInputBuffer` | 从 `request.inputs` 中找到匹配的输入 buffer。 | 通常不动。 |
 | `AllocateOutputBuffer` | 调 Runtime allocator 申请输出 buffer。 | 通常不动。 |
 | `SetSingleOutputResult` | 填写一个输出描述符和最小 response_json。 | 通常不动。 |
@@ -133,17 +137,17 @@ flightenv_adapter_execute_typed_v2
 如果以后是多输出、张量引用、场 artifact，可以继续补更抽象的 buffer 工具；
 但不要把某一种 demo 算子形态过早抽成公共执行器。
 
-### 4. `DemoTypedDtoBridge.hpp`
+### 4. `FlightEnvPlatform/Adapter/TypedDtoBridge.hpp`
 
 这是 **泛型 DTO 桥接层**。它的任务是让具体算子不直接碰 `input->data`、`static_cast` 和 allocator。
 
 | 名字 | 作用 | 开发者通常改不改 |
 | --- | --- | --- |
-| `DemoDtoPortBinding` | 描述端口、schema、DTO 名字和二进制格式。 | 具体算子会创建自己的 binding。 |
+| `DtoPortBinding` | 描述端口、schema、DTO 名字和二进制格式。 | 具体算子会创建自己的 binding。 |
 | `MapInputDto<T>` | 把输入 buffer 映射成 `const T*`，并校验大小和对齐。 | 通常不动。 |
 | `AllocateOutputDto<T>` | 为输出 DTO 类型 `T` 申请 Runtime 托管 buffer。 | 通常不动。 |
-| `DemoMappedInputDto<T>` | 输入 DTO 映射结果，包含原始 buffer 描述和 `const T*`。 | 通常不动。 |
-| `DemoAllocatedOutputDto<T>` | 输出 DTO 分配结果，包含输出 buffer 描述和 `T*`。 | 通常不动。 |
+| `MappedInputDto<T>` | 输入 DTO 映射结果，包含原始 buffer 描述和 `const T*`。 | 通常不动。 |
+| `AllocatedOutputDto<T>` | 输出 DTO 分配结果，包含输出 buffer 描述和 `T*`。 | 通常不动。 |
 
 ### 5. 具体算子文件
 
@@ -166,9 +170,9 @@ flightenv_adapter_execute_typed_v2
 
 ```text
 DllExports 负责“平台能叫到我”
-Adapter 负责“这个请求该给哪个算子”
-TypedBufferUtils 负责“平台 buffer 的通用搬运活”
-TypedDtoBridge 负责“把 buffer 安全映射成结构体 DTO”
+Generated dispatch 负责“这个请求该给哪个算子”
+PDK TypedBufferUtils 负责“平台 buffer 的通用搬运活”
+PDK TypedDtoBridge 负责“把 buffer 安全映射成结构体 DTO”
 具体 Operator 负责“绑定哪些 DTO、怎么初始化、怎么算、怎么释放”
 对象包 JSON 负责“平台怎么知道这个算子存在”
 ```
@@ -222,8 +226,6 @@ dll_operator_template/
     DemoGeneratedDtos.hpp
     DemoScalarDoubleOperator.hpp
     DemoScalarSquareOperator.hpp
-    DemoTypedDtoBridge.hpp
-    DemoTypedBufferUtils.hpp
   src/
     Adapter/
       DemoAdapter.cpp
@@ -232,7 +234,6 @@ dll_operator_template/
     Operators/
       DemoScalarDoubleOperator.cpp
       DemoScalarSquareOperator.cpp
-      DemoTypedBufferUtils.cpp
   object_package_fragments/
     domain_schemas/
       demo_scalar_input.schema.json
@@ -265,7 +266,7 @@ dll_operator_template/
 | 4 | 必须 | `include/DemoAdapter.hpp` | 改 DLL 级 `adapter_id`，以及 DLL 共享状态 `DemoAdapterHandle`。 |
 | 5 | 必须 | `include/<YourOperator>.hpp` | 写本算子的 `operator_id`、端口、schema、DTO 名字。 |
 | 6 | 必须 | `src/Operators/<YourOperator>.cpp` | 把示例算法换成真实算法调用。 |
-| 7 | 必须 | `src/Adapter/DemoAdapter.cpp` | 在 `ExecuteTyped` 里加一条 operator_id 路由。 |
+| 7 | 必须 | `tools/generate_demo_operator_codegen.ps1` | 重新生成 binding、dispatch、exports 和 test skeleton；不要手改路由表。 |
 | 8 | 通常要 | `.vcxproj` 和 `.filters` | 把新增 `.hpp/.cpp` 加进 VS 项目和筛选器。 |
 
 ## 结构体声明去哪弄
@@ -306,7 +307,7 @@ AdapterAbiStatus RunScalarSquareAlgorithm(
 const auto input =
     MapInputDto<FeFrameDemoScalarInputV1>(request, kScalarSquareInputBinding);
 
-DemoAllocatedOutputDto<FeFrameDemoScalarSquareOutputV1> output{};
+AllocatedOutputDto<FeFrameDemoScalarSquareOutputV1> output{};
 AllocateOutputDto(request, kScalarSquareOutputBinding, input.buffer->node_id, output);
 
 RunScalarSquareAlgorithm(*input.dto, *output.dto);
@@ -326,7 +327,7 @@ RunScalarSquareAlgorithm(*input.dto, *output.dto);
 真实复杂算子建议继续拆成：
 
 ```text
-具体算子 .cpp -> DemoTypedDtoBridge -> DemoTypedBufferUtils -> algorithms/<YourAlgorithm>.cpp
+具体算子 .cpp -> PDK TypedDtoBridge -> PDK TypedBufferUtils -> algorithms/<YourAlgorithm>.cpp
 ```
 
 JSON 只保留给 workflow、初始化参数、资源绑定、evidence 和运行配置。高频输入输出端口不要走 JSON。

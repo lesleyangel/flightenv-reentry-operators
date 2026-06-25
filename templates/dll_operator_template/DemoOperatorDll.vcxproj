@@ -70,7 +70,6 @@
     <ClCompile Include="generated\src\adapter_glue\demo_scalar_bundle_exports.generated.cpp" />
     <ClCompile Include="src\Operators\DemoScalarDoubleOperator.cpp" />
     <ClCompile Include="src\Operators\DemoScalarSquareOperator.cpp" />
-    <ClCompile Include="src\Operators\DemoTypedBufferUtils.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="generated\include\flightenv_operator_bindings\DemoScalarDoubleBinding.generated.hpp" />
@@ -80,8 +79,6 @@
     <ClInclude Include="include\DemoGeneratedDtos.hpp" />
     <ClInclude Include="include\DemoScalarDoubleOperator.hpp" />
     <ClInclude Include="include\DemoScalarSquareOperator.hpp" />
-    <ClInclude Include="include\DemoTypedBufferUtils.hpp" />
-    <ClInclude Include="include\DemoTypedDtoBridge.hpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets" />

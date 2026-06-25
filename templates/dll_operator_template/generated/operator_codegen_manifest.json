@@ -1,6 +1,6 @@
 {
   "schema_version": "flightenv.platform.operator_codegen_manifest.v1",
-  "generated_at_utc": "2026-06-25T14:00:35Z",
+  "generated_at_utc": "2026-06-25T14:11:14Z",
   "object_package": "F:\\code\\FlightEnvMultiRepo\\flightenv-reentry-operators\\templates\\dll_operator_template\\object_package_fragments",
   "operator_package": "F:\\code\\FlightEnvMultiRepo\\flightenv-reentry-operators\\templates\\dll_operator_template",
   "output_root": "F:\\code\\FlightEnvMultiRepo\\flightenv-reentry-operators\\templates\\dll_operator_template\\generated",

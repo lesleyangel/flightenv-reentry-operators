@@ -1,19 +1,26 @@
 #include "DemoScalarSquareOperator.hpp"
 
+#include <FlightEnvPlatform/Adapter/TypedDtoBridge.hpp>
+
 #include "DemoGeneratedDtos.hpp"
-#include "DemoTypedDtoBridge.hpp"
 
 namespace flightenv::demo_operator_template {
 namespace {
 
 using flightenv::platform::AdapterAbiStatus;
+using flightenv::platform::adapter::AllocatedOutputDto;
+using flightenv::platform::adapter::AllocateOutputDto;
+using flightenv::platform::adapter::DtoPortBinding;
+using flightenv::platform::adapter::MapInputDto;
+using flightenv::platform::adapter::ReleaseResultDescriptors;
+using flightenv::platform::adapter::SetSingleOutputResult;
 
-const DemoDtoPortBinding kScalarSquareInputBinding{
+const DtoPortBinding kScalarSquareInputBinding{
     kScalarSquareInputPortId,
     kScalarSquareInputSchemaId,
     kScalarSquareInputDtoName};
 
-const DemoDtoPortBinding kScalarSquareOutputBinding{
+const DtoPortBinding kScalarSquareOutputBinding{
     kScalarSquareOutputPortId,
     kScalarSquareOutputSchemaId,
     kScalarSquareOutputDtoName};
@@ -41,7 +48,7 @@ flightenv::platform::AdapterAbiStatus ExecuteDemoScalarSquareOperator(
     return AdapterAbiStatus::FatalError;
   }
 
-  DemoAllocatedOutputDto<FeFrameDemoScalarSquareOutputV1> output{};
+  AllocatedOutputDto<FeFrameDemoScalarSquareOutputV1> output{};
   const AdapterAbiStatus allocate_status =
       AllocateOutputDto(request, kScalarSquareOutputBinding, input.buffer->node_id, output);
   if (allocate_status != AdapterAbiStatus::Ok) {

@@ -1,17 +1,19 @@
 #include "flightenv_operator_bindings/demo_scalar_bundle_dispatch.generated.hpp"
 
+#include <FlightEnvPlatform/Adapter/OperatorLifecycle.hpp>
+
 #include "DemoScalarDoubleOperator.hpp"
 #include "flightenv_operator_bindings/DemoScalarDoubleBinding.generated.hpp"
 #include "DemoScalarSquareOperator.hpp"
 #include "flightenv_operator_bindings/DemoScalarSquareBinding.generated.hpp"
 
-#include <cstring>
-
 namespace flightenv::demo_operator_template::generated {
 namespace {
-bool TextContains(const char* text, const char* needle) {
-  return text != nullptr && needle != nullptr && std::strstr(text, needle) != nullptr;
-}
+using flightenv::platform::adapter::OperatorRoute;
+const OperatorRoute kOperatorRoutes[] = {
+  {kDemoScalarDoubleOperatorId, &ExecuteDemoScalarDoubleOperator, &ReleaseDemoScalarDoubleResult},
+  {kDemoScalarSquareOperatorId, &ExecuteDemoScalarSquareOperator, &ReleaseDemoScalarSquareResult},
+};
 }  // namespace
 
 const char* OperatorIdsJson() {
@@ -28,16 +30,12 @@ flightenv::platform::AdapterAbiStatus ExecuteGeneratedOperator(
   if (!handle->initialized) {
     return flightenv::platform::AdapterAbiStatus::RetryableError;
   }
-  if (TextContains(request->request_json, kDemoScalarDoubleOperatorId)) {
-    return ExecuteDemoScalarDoubleOperator(*request, *result);
+  const OperatorRoute* route =
+      flightenv::platform::adapter::FindRouteByRequest(*request, kOperatorRoutes);
+  if (route == nullptr || route->execute == nullptr) {
+    return flightenv::platform::AdapterAbiStatus::FatalError;
   }
-  if (TextContains(request->request_json, kDemoScalarSquareOperatorId)) {
-    return ExecuteDemoScalarSquareOperator(*request, *result);
-  }
-  if (request->request_json == nullptr) {
-    return ExecuteDemoScalarDoubleOperator(*request, *result);
-  }
-  return flightenv::platform::AdapterAbiStatus::FatalError;
+  return route->execute(*request, *result);
 }
 
 flightenv::platform::AdapterAbiStatus ReleaseGeneratedResult(
@@ -45,13 +43,12 @@ flightenv::platform::AdapterAbiStatus ReleaseGeneratedResult(
   if (result == nullptr) {
     return flightenv::platform::AdapterAbiStatus::Ok;
   }
-  if (TextContains(result->response_json, kDemoScalarDoubleOperatorId)) {
-    return ReleaseDemoScalarDoubleResult(*result);
+  const OperatorRoute* route =
+      flightenv::platform::adapter::FindRouteByResponse(*result, kOperatorRoutes);
+  if (route != nullptr && route->release != nullptr) {
+    return route->release(*result);
   }
-  if (TextContains(result->response_json, kDemoScalarSquareOperatorId)) {
-    return ReleaseDemoScalarSquareResult(*result);
-  }
-  return ReleaseDemoScalarDoubleResult(*result);
+  return kOperatorRoutes[0].release(*result);
 }
 
 }  // namespace flightenv::demo_operator_template::generated

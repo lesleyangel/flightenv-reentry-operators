@@ -33,9 +33,6 @@
     <ClCompile Include="src\Operators\DemoScalarSquareOperator.cpp">
       <Filter>Source\Operators</Filter>
     </ClCompile>
-    <ClCompile Include="src\Operators\DemoTypedBufferUtils.cpp">
-      <Filter>Source\Operators</Filter>
-    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="generated\include\flightenv_operator_bindings\DemoScalarDoubleBinding.generated.hpp">
@@ -57,12 +54,6 @@
       <Filter>Include</Filter>
     </ClInclude>
     <ClInclude Include="include\DemoScalarSquareOperator.hpp">
-      <Filter>Include</Filter>
-    </ClInclude>
-    <ClInclude Include="include\DemoTypedBufferUtils.hpp">
-      <Filter>Include</Filter>
-    </ClInclude>
-    <ClInclude Include="include\DemoTypedDtoBridge.hpp">
       <Filter>Include</Filter>
     </ClInclude>
   </ItemGroup>
