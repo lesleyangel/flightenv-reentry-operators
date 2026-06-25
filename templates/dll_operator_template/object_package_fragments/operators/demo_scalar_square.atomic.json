@@ -1,0 +1,130 @@
+{
+  "operator_id": "demo.scalar_square.atomic.v1",
+  "display_name": "示例标量平方算子",
+  "operator_kind": "atomic",
+  "operator_family": "demo_transform",
+  "phases": [
+    "demo"
+  ],
+  "execution": {
+    "kind": "plugin_dll",
+    "adapter_id": "adapter.demo.scalar_bundle",
+    "lifecycle": [
+      "load",
+      "configure",
+      "warmup",
+      "run",
+      "shutdown"
+    ]
+  },
+  "inputs": [
+    {
+      "port_id": "x",
+      "contract_id": "demo.scalar_input.v1",
+      "value_kind": "scalar",
+      "unit_policy": "from_contract",
+      "evidence_policy": "record_contract",
+      "uncertainty_policy": "propagate_if_available",
+      "required": true,
+      "typed_io_contract": {
+        "status": "generated",
+        "schema_id": "demo.scalar_input.v1",
+        "dto_name": "FeFrameDemoScalarInputV1",
+        "type_name": "FeDemoScalarInputV1",
+        "codegen_ref": "_local_artifacts/platform-pdk/codegen/<object_id>/<profile>/generated_manifest.json",
+        "json_operator_io_forbidden": true,
+        "zero_copy_eligible": true,
+        "buffer_layout_id": "demo.scalar_input"
+      }
+    }
+  ],
+  "outputs": [
+    {
+      "port_id": "z",
+      "contract_id": "demo.scalar_square_output.v1",
+      "value_kind": "scalar",
+      "unit_policy": "from_contract",
+      "evidence_policy": "record_contract",
+      "uncertainty_policy": "propagate_if_available",
+      "required": true,
+      "typed_io_contract": {
+        "status": "generated",
+        "schema_id": "demo.scalar_square_output.v1",
+        "dto_name": "FeFrameDemoScalarSquareOutputV1",
+        "type_name": "FeDemoScalarSquareOutputV1",
+        "codegen_ref": "_local_artifacts/platform-pdk/codegen/<object_id>/<profile>/generated_manifest.json",
+        "json_operator_io_forbidden": true,
+        "zero_copy_eligible": true,
+        "buffer_layout_id": "demo.scalar_square_output"
+      }
+    }
+  ],
+  "time_policy": {
+    "kind": "event_driven",
+    "alignment": "on_input_arrived",
+    "output_time_role": "current"
+  },
+  "scheduler_policy": {
+    "execution_mode": "serialized",
+    "max_parallelism": 1,
+    "deadline_s": 1,
+    "timeout_s": 2,
+    "retry_count": 0,
+    "stale_policy": "fail_if_missing",
+    "cancel_policy": "none",
+    "resource_lock_mode": "none",
+    "capacity_group": "demo"
+  },
+  "typed_io_contract": {
+    "status": "generated",
+    "operator_id": "demo.scalar_square.atomic.v1",
+    "input_dto": "FeOpDemoScalarSquareAtomicV1Input",
+    "output_dto": "FeOpDemoScalarSquareAtomicV1Output",
+    "run_fn_type": "FeOpDemoScalarSquareAtomicV1RunFn",
+    "codegen_ref": "_local_artifacts/platform-pdk/codegen/<object_id>/<profile>/generated_manifest.json",
+    "json_operator_io_forbidden": true,
+    "codec_generated": true
+  },
+  "failure_policy": {
+    "status": "accepted",
+    "mode": "fail_fast",
+    "on_error": "record_evidence_and_abort_node",
+    "retry_count": 0,
+    "evidence_required": true
+  },
+  "test_vectors": {
+    "status": "required",
+    "cases": [
+      {
+        "case_id": "demo_scalar_square.normal.v1",
+        "case_kind": "normal",
+        "input_ref": "test_vectors/operators/demo_scalar_square/normal.input.json",
+        "expected_ref": "test_vectors/operators/demo_scalar_square/normal.expected.json",
+        "tolerance_ref": "test_vectors/tolerances/default_numeric_tolerance.json"
+      },
+      {
+        "case_id": "demo_scalar_square.boundary_zero.v1",
+        "case_kind": "boundary",
+        "input_ref": "test_vectors/operators/demo_scalar_square/boundary_zero.input.json",
+        "expected_ref": "test_vectors/operators/demo_scalar_square/boundary_zero.expected.json",
+        "tolerance_ref": "test_vectors/tolerances/default_numeric_tolerance.json"
+      },
+      {
+        "case_id": "demo_scalar_square.failure_missing_input.v1",
+        "case_kind": "failure",
+        "input_ref": "test_vectors/operators/demo_scalar_square/failure_missing_input.input.json",
+        "expected_ref": "test_vectors/operators/demo_scalar_square/failure_missing_input.expected.json",
+        "tolerance_ref": "test_vectors/tolerances/default_numeric_tolerance.json"
+      }
+    ]
+  },
+  "legacy_equivalence_report": {
+    "status": "not_applicable",
+    "notes": "New demo operator has no legacy baseline."
+  },
+  "checkpoint_responsibility": {
+    "status": "accepted",
+    "statefulness": "stateless",
+    "adapter_snapshot_required": false
+  }
+}

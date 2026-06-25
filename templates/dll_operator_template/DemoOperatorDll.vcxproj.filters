@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <Filter Include="Source\Adapter">
+      <UniqueIdentifier>{2B43C81D-3903-4B6B-8E51-C6034A645783}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Source\DllExports">
+      <UniqueIdentifier>{7EE48E9A-A64A-4D28-9ED8-A0A7C0F4788A}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Generated">
+      <UniqueIdentifier>{C585C4A2-2F84-4551-81EE-232924F9B00D}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Source\Operators">
+      <UniqueIdentifier>{1F668631-A1C8-4DE8-9E16-E3E8F461D817}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Include">
+      <UniqueIdentifier>{7C93B2B5-F844-4612-B76D-1FE4D6562B27}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="src\Adapter\DemoAdapter.cpp">
+      <Filter>Source\Adapter</Filter>
+    </ClCompile>
+    <ClCompile Include="generated\src\adapter_glue\demo_scalar_bundle_dispatch.generated.cpp">
+      <Filter>Generated</Filter>
+    </ClCompile>
+    <ClCompile Include="generated\src\adapter_glue\demo_scalar_bundle_exports.generated.cpp">
+      <Filter>Generated</Filter>
+    </ClCompile>
+    <ClCompile Include="src\Operators\DemoScalarDoubleOperator.cpp">
+      <Filter>Source\Operators</Filter>
+    </ClCompile>
+    <ClCompile Include="src\Operators\DemoScalarSquareOperator.cpp">
+      <Filter>Source\Operators</Filter>
+    </ClCompile>
+    <ClCompile Include="src\Operators\DemoTypedBufferUtils.cpp">
+      <Filter>Source\Operators</Filter>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="generated\include\flightenv_operator_bindings\DemoScalarDoubleBinding.generated.hpp">
+      <Filter>Generated</Filter>
+    </ClInclude>
+    <ClInclude Include="generated\include\flightenv_operator_bindings\DemoScalarSquareBinding.generated.hpp">
+      <Filter>Generated</Filter>
+    </ClInclude>
+    <ClInclude Include="generated\include\flightenv_operator_bindings\demo_scalar_bundle_dispatch.generated.hpp">
+      <Filter>Generated</Filter>
+    </ClInclude>
+    <ClInclude Include="include\DemoAdapter.hpp">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="include\DemoGeneratedDtos.hpp">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="include\DemoScalarDoubleOperator.hpp">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="include\DemoScalarSquareOperator.hpp">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="include\DemoTypedBufferUtils.hpp">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="include\DemoTypedDtoBridge.hpp">
+      <Filter>Include</Filter>
+    </ClInclude>
+  </ItemGroup>
+</Project>

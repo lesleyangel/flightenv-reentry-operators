@@ -1,0 +1,266 @@
+{
+  "schema_version": "flightenv.platform.operator_codegen_manifest.v1",
+  "generated_at_utc": "2026-06-25T14:00:35Z",
+  "object_package": "F:\\code\\FlightEnvMultiRepo\\flightenv-reentry-operators\\templates\\dll_operator_template\\object_package_fragments",
+  "operator_package": "F:\\code\\FlightEnvMultiRepo\\flightenv-reentry-operators\\templates\\dll_operator_template",
+  "output_root": "F:\\code\\FlightEnvMultiRepo\\flightenv-reentry-operators\\templates\\dll_operator_template\\generated",
+  "selection": {
+    "operator_id": "*",
+    "adapter_id": "adapter.demo.scalar_bundle"
+  },
+  "policy": {
+    "json_source_of_truth": "object_package_operator_specs",
+    "generated_code_role": "adapter_glue_port_binding_test_skeleton",
+    "manual_code_role": "operator_algorithm_and_resource_initialization",
+    "runtime_contract": "standard_adapter_abi_and_typed_buffer",
+    "object_semantics_location": "object_package_and_operator_package"
+  },
+  "spec_sources": [
+    "operators/demo_scalar_double.atomic.json",
+    "operators/demo_scalar_square.atomic.json"
+  ],
+  "generated_files": [
+    {
+      "path": "F:/code/FlightEnvMultiRepo/flightenv-reentry-operators/templates/dll_operator_template/generated/include/flightenv_operator_bindings/DemoScalarDoubleBinding.generated.hpp",
+      "role": "port_binding",
+      "source": "operators/*.atomic.json inputs/outputs typed_io_contract",
+      "generated": true
+    },
+    {
+      "path": "F:/code/FlightEnvMultiRepo/flightenv-reentry-operators/templates/dll_operator_template/generated/include/flightenv_operator_bindings/demo_scalar_bundle_dispatch.generated.hpp",
+      "role": "adapter_dispatch_header",
+      "source": "adapter_id:adapter.demo.scalar_bundle",
+      "generated": true
+    },
+    {
+      "path": "F:/code/FlightEnvMultiRepo/flightenv-reentry-operators/templates/dll_operator_template/generated/src/adapter_glue/demo_scalar_bundle_dispatch.generated.cpp",
+      "role": "adapter_dispatch",
+      "source": "adapter_id:adapter.demo.scalar_bundle",
+      "generated": true
+    },
+    {
+      "path": "F:/code/FlightEnvMultiRepo/flightenv-reentry-operators/templates/dll_operator_template/generated/src/adapter_glue/demo_scalar_bundle_exports.generated.cpp",
+      "role": "adapter_exports",
+      "source": "adapter_id:adapter.demo.scalar_bundle",
+      "generated": true
+    },
+    {
+      "path": "F:/code/FlightEnvMultiRepo/flightenv-reentry-operators/templates/dll_operator_template/generated/tests/DemoScalarDoubleOperatorTests.generated.cpp",
+      "role": "test_skeleton",
+      "source": "test_vectors",
+      "generated": true
+    },
+    {
+      "path": "F:/code/FlightEnvMultiRepo/flightenv-reentry-operators/templates/dll_operator_template/generated/msbuild/AdapterDemoScalarBundle.OperatorGeneratedItems.props",
+      "role": "vs_msbuild_items",
+      "source": "operator package source inventory",
+      "generated": true
+    },
+    {
+      "path": "F:/code/FlightEnvMultiRepo/flightenv-reentry-operators/templates/dll_operator_template/generated/include/flightenv_operator_bindings/DemoScalarSquareBinding.generated.hpp",
+      "role": "port_binding",
+      "source": "operators/*.atomic.json inputs/outputs typed_io_contract",
+      "generated": true
+    },
+    {
+      "path": "F:/code/FlightEnvMultiRepo/flightenv-reentry-operators/templates/dll_operator_template/generated/include/flightenv_operator_bindings/demo_scalar_bundle_dispatch.generated.hpp",
+      "role": "adapter_dispatch_header",
+      "source": "adapter_id:adapter.demo.scalar_bundle",
+      "generated": true
+    },
+    {
+      "path": "F:/code/FlightEnvMultiRepo/flightenv-reentry-operators/templates/dll_operator_template/generated/src/adapter_glue/demo_scalar_bundle_dispatch.generated.cpp",
+      "role": "adapter_dispatch",
+      "source": "adapter_id:adapter.demo.scalar_bundle",
+      "generated": true
+    },
+    {
+      "path": "F:/code/FlightEnvMultiRepo/flightenv-reentry-operators/templates/dll_operator_template/generated/src/adapter_glue/demo_scalar_bundle_exports.generated.cpp",
+      "role": "adapter_exports",
+      "source": "adapter_id:adapter.demo.scalar_bundle",
+      "generated": true
+    },
+    {
+      "path": "F:/code/FlightEnvMultiRepo/flightenv-reentry-operators/templates/dll_operator_template/generated/tests/DemoScalarSquareOperatorTests.generated.cpp",
+      "role": "test_skeleton",
+      "source": "test_vectors",
+      "generated": true
+    },
+    {
+      "path": "F:/code/FlightEnvMultiRepo/flightenv-reentry-operators/templates/dll_operator_template/generated/msbuild/AdapterDemoScalarBundle.OperatorGeneratedItems.props",
+      "role": "vs_msbuild_items",
+      "source": "operator package source inventory",
+      "generated": true
+    }
+  ],
+  "manual_files": [
+    {
+      "path": "src/operators/DemoScalarDoubleOperator.hpp",
+      "role": "operator_lifecycle_declaration",
+      "owner": "operator_developer"
+    },
+    {
+      "path": "src/operators/DemoScalarDoubleOperator.cpp",
+      "role": "operator_algorithm_and_resource_initialization",
+      "owner": "operator_developer"
+    },
+    {
+      "path": "src/operators/DemoScalarSquareOperator.hpp",
+      "role": "operator_lifecycle_declaration",
+      "owner": "operator_developer"
+    },
+    {
+      "path": "src/operators/DemoScalarSquareOperator.cpp",
+      "role": "operator_algorithm_and_resource_initialization",
+      "owner": "operator_developer"
+    }
+  ],
+  "operators": [
+    {
+      "operator_id": "demo.scalar_double.atomic.v1",
+      "adapter_id": "adapter.demo.scalar_bundle",
+      "execution_kind": "plugin_dll",
+      "family": "demo_transform",
+      "source_spec": "operators/demo_scalar_double.atomic.json",
+      "input_count": 1,
+      "output_count": 1,
+      "resource_refs": [],
+      "statefulness": "",
+      "failure_mode": "fail_fast",
+      "test_case_count": 3,
+      "generated_files": [
+        {
+          "path": "F:/code/FlightEnvMultiRepo/flightenv-reentry-operators/templates/dll_operator_template/generated/include/flightenv_operator_bindings/DemoScalarDoubleBinding.generated.hpp",
+          "role": "port_binding",
+          "source": "operators/*.atomic.json inputs/outputs typed_io_contract",
+          "generated": true
+        },
+        {
+          "path": "F:/code/FlightEnvMultiRepo/flightenv-reentry-operators/templates/dll_operator_template/generated/include/flightenv_operator_bindings/demo_scalar_bundle_dispatch.generated.hpp",
+          "role": "adapter_dispatch_header",
+          "source": "adapter_id:adapter.demo.scalar_bundle",
+          "generated": true
+        },
+        {
+          "path": "F:/code/FlightEnvMultiRepo/flightenv-reentry-operators/templates/dll_operator_template/generated/src/adapter_glue/demo_scalar_bundle_dispatch.generated.cpp",
+          "role": "adapter_dispatch",
+          "source": "adapter_id:adapter.demo.scalar_bundle",
+          "generated": true
+        },
+        {
+          "path": "F:/code/FlightEnvMultiRepo/flightenv-reentry-operators/templates/dll_operator_template/generated/src/adapter_glue/demo_scalar_bundle_exports.generated.cpp",
+          "role": "adapter_exports",
+          "source": "adapter_id:adapter.demo.scalar_bundle",
+          "generated": true
+        },
+        {
+          "path": "F:/code/FlightEnvMultiRepo/flightenv-reentry-operators/templates/dll_operator_template/generated/tests/DemoScalarDoubleOperatorTests.generated.cpp",
+          "role": "test_skeleton",
+          "source": "test_vectors",
+          "generated": true
+        },
+        {
+          "path": "F:/code/FlightEnvMultiRepo/flightenv-reentry-operators/templates/dll_operator_template/generated/msbuild/AdapterDemoScalarBundle.OperatorGeneratedItems.props",
+          "role": "vs_msbuild_items",
+          "source": "operator package source inventory",
+          "generated": true
+        }
+      ],
+      "manual_files": [
+        {
+          "path": "src/operators/DemoScalarDoubleOperator.hpp",
+          "role": "operator_lifecycle_declaration",
+          "owner": "operator_developer"
+        },
+        {
+          "path": "src/operators/DemoScalarDoubleOperator.cpp",
+          "role": "operator_algorithm_and_resource_initialization",
+          "owner": "operator_developer"
+        }
+      ],
+      "audit": {
+        "status": "passed",
+        "findings": []
+      }
+    },
+    {
+      "operator_id": "demo.scalar_square.atomic.v1",
+      "adapter_id": "adapter.demo.scalar_bundle",
+      "execution_kind": "plugin_dll",
+      "family": "demo_transform",
+      "source_spec": "operators/demo_scalar_square.atomic.json",
+      "input_count": 1,
+      "output_count": 1,
+      "resource_refs": [],
+      "statefulness": "",
+      "failure_mode": "fail_fast",
+      "test_case_count": 3,
+      "generated_files": [
+        {
+          "path": "F:/code/FlightEnvMultiRepo/flightenv-reentry-operators/templates/dll_operator_template/generated/include/flightenv_operator_bindings/DemoScalarSquareBinding.generated.hpp",
+          "role": "port_binding",
+          "source": "operators/*.atomic.json inputs/outputs typed_io_contract",
+          "generated": true
+        },
+        {
+          "path": "F:/code/FlightEnvMultiRepo/flightenv-reentry-operators/templates/dll_operator_template/generated/include/flightenv_operator_bindings/demo_scalar_bundle_dispatch.generated.hpp",
+          "role": "adapter_dispatch_header",
+          "source": "adapter_id:adapter.demo.scalar_bundle",
+          "generated": true
+        },
+        {
+          "path": "F:/code/FlightEnvMultiRepo/flightenv-reentry-operators/templates/dll_operator_template/generated/src/adapter_glue/demo_scalar_bundle_dispatch.generated.cpp",
+          "role": "adapter_dispatch",
+          "source": "adapter_id:adapter.demo.scalar_bundle",
+          "generated": true
+        },
+        {
+          "path": "F:/code/FlightEnvMultiRepo/flightenv-reentry-operators/templates/dll_operator_template/generated/src/adapter_glue/demo_scalar_bundle_exports.generated.cpp",
+          "role": "adapter_exports",
+          "source": "adapter_id:adapter.demo.scalar_bundle",
+          "generated": true
+        },
+        {
+          "path": "F:/code/FlightEnvMultiRepo/flightenv-reentry-operators/templates/dll_operator_template/generated/tests/DemoScalarSquareOperatorTests.generated.cpp",
+          "role": "test_skeleton",
+          "source": "test_vectors",
+          "generated": true
+        },
+        {
+          "path": "F:/code/FlightEnvMultiRepo/flightenv-reentry-operators/templates/dll_operator_template/generated/msbuild/AdapterDemoScalarBundle.OperatorGeneratedItems.props",
+          "role": "vs_msbuild_items",
+          "source": "operator package source inventory",
+          "generated": true
+        }
+      ],
+      "manual_files": [
+        {
+          "path": "src/operators/DemoScalarSquareOperator.hpp",
+          "role": "operator_lifecycle_declaration",
+          "owner": "operator_developer"
+        },
+        {
+          "path": "src/operators/DemoScalarSquareOperator.cpp",
+          "role": "operator_algorithm_and_resource_initialization",
+          "owner": "operator_developer"
+        }
+      ],
+      "audit": {
+        "status": "passed",
+        "findings": []
+      }
+    }
+  ],
+  "audit": {
+    "status": "passed",
+    "operator_count": 2,
+    "adapter_count": 1,
+    "adapters": [
+      "adapter.demo.scalar_bundle"
+    ],
+    "finding_count": 0,
+    "findings": [],
+    "gate": "Gate 2 materialized demo closure",
+    "materialized": true
+  }
+}

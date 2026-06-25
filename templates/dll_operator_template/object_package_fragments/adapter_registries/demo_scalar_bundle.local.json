@@ -1,0 +1,15 @@
+{
+  "schema_version": "flightenv.platform.adapter_registry.v1",
+  "generated_at_utc": "local",
+  "adapters": [
+    {
+      "adapter_id": "adapter.demo.scalar_bundle",
+      "execution_kind": "plugin_dll",
+      "protocol": "dll_abi.v1",
+      "library": "{workspace_root}\\_deps\\workspace\\x64\\Release\\DemoOperatorDll.dll",
+      "export_prefix": "flightenv_adapter",
+      "thread_safety": "host_serialized_shared_context",
+      "timeout_ms": 2000
+    }
+  ]
+}

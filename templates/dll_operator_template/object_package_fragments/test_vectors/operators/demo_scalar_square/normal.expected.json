@@ -1,0 +1,9 @@
+{
+  "case_id": "demo_scalar_square.normal.v1",
+  "outputs": {
+    "z": {
+      "schema_id": "demo.scalar_square_output.v1",
+      "value": 9.0
+    }
+  }
+}

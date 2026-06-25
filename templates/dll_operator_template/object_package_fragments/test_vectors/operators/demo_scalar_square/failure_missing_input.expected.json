@@ -1,0 +1,5 @@
+{
+  "case_id": "demo_scalar_square.failure_missing_input.v1",
+  "expected_status": "FatalError",
+  "outputs": {}
+}

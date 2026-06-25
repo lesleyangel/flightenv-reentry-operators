@@ -1,0 +1,9 @@
+{
+  "case_id": "demo_scalar_double.normal.v1",
+  "inputs": {
+    "x": {
+      "schema_id": "demo.scalar_input.v1",
+      "value": 3.0
+    }
+  }
+}

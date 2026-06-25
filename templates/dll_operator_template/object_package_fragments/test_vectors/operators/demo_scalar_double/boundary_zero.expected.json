@@ -1,0 +1,9 @@
+{
+  "case_id": "demo_scalar_double.boundary_zero.v1",
+  "outputs": {
+    "y": {
+      "schema_id": "demo.scalar_output.v1",
+      "value": 0.0
+    }
+  }
+}

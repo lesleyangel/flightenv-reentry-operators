@@ -1,0 +1,5 @@
+{
+  "tolerance_id": "default_numeric_tolerance",
+  "absolute": 1.0e-12,
+  "relative": 1.0e-12
+}

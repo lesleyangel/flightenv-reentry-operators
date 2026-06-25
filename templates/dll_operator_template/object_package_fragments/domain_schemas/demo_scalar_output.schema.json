@@ -1,0 +1,18 @@
+{
+  "schema_id": "demo.scalar_output.v1",
+  "display_name": "示例标量输出",
+  "quantity": "scalar_output",
+  "unit": "1",
+  "value_kind": "scalar",
+  "fields": [
+    {
+      "name": "value",
+      "type": "f64",
+      "unit": "1",
+      "required": true
+    }
+  ],
+  "artifact_policy": "inline",
+  "schema_role": "operator_output"
+}
+

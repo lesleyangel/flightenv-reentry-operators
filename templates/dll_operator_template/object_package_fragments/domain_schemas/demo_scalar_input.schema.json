@@ -1,0 +1,18 @@
+{
+  "schema_id": "demo.scalar_input.v1",
+  "display_name": "示例标量输入",
+  "quantity": "scalar_input",
+  "unit": "1",
+  "value_kind": "scalar",
+  "fields": [
+    {
+      "name": "value",
+      "type": "f64",
+      "unit": "1",
+      "required": true
+    }
+  ],
+  "artifact_policy": "inline",
+  "schema_role": "operator_input"
+}
+

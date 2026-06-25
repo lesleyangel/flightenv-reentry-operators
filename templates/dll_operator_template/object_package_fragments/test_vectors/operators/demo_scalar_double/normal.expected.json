@@ -1,0 +1,9 @@
+{
+  "case_id": "demo_scalar_double.normal.v1",
+  "outputs": {
+    "y": {
+      "schema_id": "demo.scalar_output.v1",
+      "value": 6.0
+    }
+  }
+}
