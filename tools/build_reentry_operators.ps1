@@ -213,6 +213,15 @@ if ($LASTEXITCODE -ne 0) {
     throw "Field operator dispatch codegen failed with exit code $LASTEXITCODE"
 }
 
+$fieldVsProjectSync = Join-Path $repoRoot 'tools\sync_operator_vs_project.ps1'
+if (-not (Test-Path -LiteralPath $fieldVsProjectSync -PathType Leaf)) {
+    throw "Field operator VS project sync script not found: $fieldVsProjectSync"
+}
+& powershell -NoProfile -ExecutionPolicy Bypass -File $fieldVsProjectSync
+if ($LASTEXITCODE -ne 0) {
+    throw "Field operator VS project sync failed with exit code $LASTEXITCODE"
+}
+
 $legacyLibArch = if ($Platform -eq 'x64') { 'win64' } else { 'win32' }
 $legacyLibSuffix = if ($Configuration -eq 'Debug') { 'MTd' } else { 'MT' }
 

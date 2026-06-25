@@ -61,9 +61,10 @@ behind the AtomicOperator interface.
 - `src/operators/ReentryFieldOperatorRuntime.hpp` 定义共享执行上下文和 kernel 函数表，算子实现只通过这个上下文调用旧模型能力。
 - `tools/reentry_field_dispatch_manifest.json` 维护 DLL 实现清单，声明每个 operator id 对应的头文件、id 常量和执行函数。
 - `tools/generate_field_operator_dispatch.ps1` 调用 PDK 生成 `src/operators/generated/*`，并审计对象包 spec 与 DLL 实现清单是否一致。
+- `tools/sync_operator_vs_project.ps1` 根据源码树自动同步 `ReentryFieldOperators.vcxproj/.filters`，保持 VS 项目文件稳定排序、去重和分类。
 - `src/operators/ReentryFieldOperatorCatalog.*` 只包装 generated catalog，对外提供 operator id 列表。
 - `src/operators/generated/ReentryFieldOperatorDispatch.generated.cpp` 负责 `operator_id` 到执行函数的注册表式分发，不承载算法逻辑。
-- 新文件必须加入 manifest；构建脚本会自动生成 dispatch/catalog 并更新 VS 工程中的 generated 文件。
+- 新逻辑算子必须加入 manifest；新增/删除 `.cpp/.hpp` 由 VS 同步脚本发现，构建脚本会自动生成 dispatch/catalog 并更新 VS 工程与筛选器。
 
 Build:
 
@@ -78,6 +79,17 @@ are written under:
 ```text
 ..\_local_artifacts\platform-pdk\codegen\reentry_vehicle\dev
 ```
+
+VS project sync:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\sync_operator_vs_project.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\sync_operator_vs_project.ps1 -Check
+```
+
+The sync script is idempotent. It owns the `ReentryFieldOperators` C++ source/header
+item groups and filters only; build settings, include directories, output paths, and
+MSBuild imports remain in the hand-maintained project body.
 
 Typed algorithm cores live under `src/algorithms`. Those files consume generated C ABI
 DTO headers and must not include JSON libraries. Adapter wrappers may still parse JSON

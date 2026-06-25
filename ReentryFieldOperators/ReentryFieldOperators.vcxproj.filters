@@ -21,6 +21,9 @@
       <UniqueIdentifier>{293D4268-6F2F-46B4-B987-B79AA63775B7}</UniqueIdentifier>
       <Extensions>h;hpp;hxx</Extensions>
     </Filter>
+    <Filter Include="Header Files\Algorithms">
+      <UniqueIdentifier>{35BB52C3-D778-4ED3-A1A5-246B454B2E9D}</UniqueIdentifier>
+    </Filter>
     <Filter Include="Header Files\Adapter Bridge">
       <UniqueIdentifier>{962CC023-7207-4F74-B8E5-FA4894F6B35C}</UniqueIdentifier>
     </Filter>
@@ -35,11 +38,17 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="..\src\algorithms\ReentryFieldOperatorAlgorithms.cpp">
-      <Filter>Source Files\Algorithms</Filter>
+    <ClCompile Include="ReentryFieldOperators.cpp">
+      <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="..\src\adapter\ReentryFieldTypedInputBridge.cpp">
       <Filter>Source Files\Adapter Bridge</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\algorithms\ReentryFieldOperatorAlgorithms.cpp">
+      <Filter>Source Files\Algorithms</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\operators\generated\ReentryFieldOperatorDispatch.generated.cpp">
+      <Filter>Source Files\Generated</Filter>
     </ClCompile>
     <ClCompile Include="..\src\operators\ReentryFieldFilteringOperators.cpp">
       <Filter>Source Files\Operators</Filter>
@@ -53,31 +62,19 @@
     <ClCompile Include="..\src\operators\ReentryFieldOperatorCatalog.cpp">
       <Filter>Source Files\Operators</Filter>
     </ClCompile>
-    <ClCompile Include="..\src\operators\generated\ReentryFieldOperatorDispatch.generated.cpp">
-      <Filter>Source Files\Generated</Filter>
-    </ClCompile>
     <ClCompile Include="..\src\operators\ReentryFieldReconstructionOperators.cpp">
       <Filter>Source Files\Operators</Filter>
     </ClCompile>
     <ClCompile Include="..\src\operators\ReentryFieldStateTransitionOperators.cpp">
       <Filter>Source Files\Operators</Filter>
     </ClCompile>
-    <ClCompile Include="ReentryFieldOperators.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\src\adapter\ReentryFieldTypedInputBridge.hpp">
       <Filter>Header Files\Adapter Bridge</Filter>
     </ClInclude>
-    <ClInclude Include="..\src\operators\ReentryFieldOperatorCatalog.hpp">
-      <Filter>Header Files\Operators</Filter>
-    </ClInclude>
-    <ClInclude Include="..\src\operators\ReentryFieldOperatorDispatch.hpp">
-      <Filter>Header Files\Operators</Filter>
-    </ClInclude>
-    <ClInclude Include="..\src\operators\ReentryFieldOperatorRuntime.hpp">
-      <Filter>Header Files\Operators</Filter>
+    <ClInclude Include="..\src\algorithms\ReentryFieldOperatorAlgorithms.hpp">
+      <Filter>Header Files\Algorithms</Filter>
     </ClInclude>
     <ClInclude Include="..\src\operators\generated\ReentryFieldOperatorCatalog.generated.hpp">
       <Filter>Header Files\Generated</Filter>
@@ -138,6 +135,15 @@
     </ClInclude>
     <ClInclude Include="..\src\operators\reentry_field\VehicleRemainingLifeEstimatorOperator.hpp">
       <Filter>Header Files\Operators\Reentry Field</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\operators\ReentryFieldOperatorCatalog.hpp">
+      <Filter>Header Files\Operators</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\operators\ReentryFieldOperatorDispatch.hpp">
+      <Filter>Header Files\Operators</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\operators\ReentryFieldOperatorRuntime.hpp">
+      <Filter>Header Files\Operators</Filter>
     </ClInclude>
   </ItemGroup>
 </Project>
