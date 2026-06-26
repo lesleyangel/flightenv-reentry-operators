@@ -20,7 +20,8 @@
     "adapter.reentry.tps_ablation_accumulation",
     "adapter.reentry.shell_failure_decision",
     "adapter.reentry.structure_failure_decision",
-    "adapter.reentry.vehicle_remaining_life_estimator"
+    "adapter.reentry.vehicle_remaining_life_estimator",
+    "adapter.reentry.vehicle_health_rollup"
   ],
   "namespace": "flightenv::reentry::operators",
   "output_base": "src/operators",
@@ -141,6 +142,12 @@
       "header": "reentry_field/VehicleRemainingLifeEstimatorOperator.hpp",
       "id_symbol": "kVehicleRemainingLifeEstimatorOperatorId",
       "execute_symbol": "ExecuteVehicleRemainingLifeEstimator"
+    },
+    {
+      "operator_id": "reentry.vehicle_health_rollup.atomic.v1",
+      "header": "reentry_field/VehicleHealthRollupOperator.hpp",
+      "id_symbol": "kVehicleHealthRollupOperatorId",
+      "execute_symbol": "ExecuteVehicleHealthRollup"
     }
   ]
 }

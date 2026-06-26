@@ -2,6 +2,7 @@
 #include "reentry_field/StructureDamageAccumulationOperator.hpp"
 #include "reentry_field/StructureFailureDecisionOperator.hpp"
 #include "reentry_field/TpsAblationAccumulationOperator.hpp"
+#include "reentry_field/VehicleHealthRollupOperator.hpp"
 #include "reentry_field/VehicleRemainingLifeEstimatorOperator.hpp"
 
 #include <stdexcept>
@@ -53,6 +54,15 @@ json ExecuteVehicleRemainingLifeEstimator(const FieldOperatorExecutionContext& c
   outputs["qoi.remaining_life"] =
       context.kernel.vehicle_remaining_life_estimate(context.request);
   outputs["field.rul"] = context.kernel.vehicle_remaining_life_field(context.request);
+  return outputs;
+}
+
+json ExecuteVehicleHealthRollup(const FieldOperatorExecutionContext& context) {
+  if (!context.kernel.vehicle_health_rollup) {
+    throw std::runtime_error("vehicle health rollup operator kernel is incomplete");
+  }
+  json outputs = json::object();
+  outputs["qoi.health_rollup"] = context.kernel.vehicle_health_rollup(context.request);
   return outputs;
 }
 

@@ -18,6 +18,7 @@
 #include "reentry_field/StructureFailureDecisionOperator.hpp"
 #include "reentry_field/TemperatureSensorProjectionOperator.hpp"
 #include "reentry_field/TpsAblationAccumulationOperator.hpp"
+#include "reentry_field/VehicleHealthRollupOperator.hpp"
 #include "reentry_field/VehicleRemainingLifeEstimatorOperator.hpp"
 
 #include <array>
@@ -45,7 +46,7 @@ struct OperatorRoute {
   OperatorExecutor execute;
 };
 
-constexpr std::array<OperatorRoute, 19> kOperatorRoutes{{
+constexpr std::array<OperatorRoute, 20> kOperatorRoutes{{
     {kAeroPressureCoefTransitionOperatorId, &ExecuteAeroPressureCoefTransition},
     {kAeroHeatfluxCoefTransitionOperatorId, &ExecuteAeroHeatfluxCoefTransition},
     {kStructureCoefTransitionOperatorId, &ExecuteStructureCoefTransition},
@@ -65,6 +66,7 @@ constexpr std::array<OperatorRoute, 19> kOperatorRoutes{{
     {kShellFailureDecisionOperatorId, &ExecuteShellFailureDecision},
     {kStructureFailureDecisionOperatorId, &ExecuteStructureFailureDecision},
     {kVehicleRemainingLifeEstimatorOperatorId, &ExecuteVehicleRemainingLifeEstimator},
+    {kVehicleHealthRollupOperatorId, &ExecuteVehicleHealthRollup},
 }};
 
 }  // namespace

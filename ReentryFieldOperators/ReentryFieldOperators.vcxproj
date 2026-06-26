@@ -130,6 +130,7 @@
     <ClInclude Include="..\src\operators\reentry_field\StructureFailureDecisionOperator.hpp" />
     <ClInclude Include="..\src\operators\reentry_field\TemperatureSensorProjectionOperator.hpp" />
     <ClInclude Include="..\src\operators\reentry_field\TpsAblationAccumulationOperator.hpp" />
+    <ClInclude Include="..\src\operators\reentry_field\VehicleHealthRollupOperator.hpp" />
     <ClInclude Include="..\src\operators\reentry_field\VehicleRemainingLifeEstimatorOperator.hpp" />
     <ClInclude Include="..\src\operators\ReentryFieldOperatorCatalog.hpp" />
     <ClInclude Include="..\src\operators\ReentryFieldOperatorDispatch.hpp" />

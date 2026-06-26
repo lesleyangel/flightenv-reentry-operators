@@ -133,6 +133,9 @@
     <ClInclude Include="..\src\operators\reentry_field\TpsAblationAccumulationOperator.hpp">
       <Filter>Header Files\Operators\Reentry Field</Filter>
     </ClInclude>
+    <ClInclude Include="..\src\operators\reentry_field\VehicleHealthRollupOperator.hpp">
+      <Filter>Header Files\Operators\Reentry Field</Filter>
+    </ClInclude>
     <ClInclude Include="..\src\operators\reentry_field\VehicleRemainingLifeEstimatorOperator.hpp">
       <Filter>Header Files\Operators\Reentry Field</Filter>
     </ClInclude>

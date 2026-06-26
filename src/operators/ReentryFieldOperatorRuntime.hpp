@@ -58,6 +58,7 @@ struct FieldOperatorKernel {
   JsonOnlyFn structure_failure_decision = nullptr;
   JsonOnlyFn vehicle_remaining_life_estimate = nullptr;
   JsonOnlyFn vehicle_remaining_life_field = nullptr;
+  JsonOnlyFn vehicle_health_rollup = nullptr;
 };
 
 struct FieldOperatorExecutionContext {

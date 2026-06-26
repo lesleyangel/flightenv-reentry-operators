@@ -26,10 +26,11 @@
 #include "reentry_field/StructureFailureDecisionOperator.hpp"
 #include "reentry_field/TemperatureSensorProjectionOperator.hpp"
 #include "reentry_field/TpsAblationAccumulationOperator.hpp"
+#include "reentry_field/VehicleHealthRollupOperator.hpp"
 #include "reentry_field/VehicleRemainingLifeEstimatorOperator.hpp"
 
 namespace flightenv::reentry::operators::generated {
-inline constexpr std::array<const char*, 19> kGeneratedFieldOperatorIds{{
+inline constexpr std::array<const char*, 20> kGeneratedFieldOperatorIds{{
       kAeroPressureCoefTransitionOperatorId,
       kAeroHeatfluxCoefTransitionOperatorId,
       kStructureCoefTransitionOperatorId,
@@ -49,6 +50,7 @@ inline constexpr std::array<const char*, 19> kGeneratedFieldOperatorIds{{
       kShellFailureDecisionOperatorId,
       kStructureFailureDecisionOperatorId,
       kVehicleRemainingLifeEstimatorOperatorId,
+      kVehicleHealthRollupOperatorId,
 }};
 
 inline std::vector<const char*> SupportedFieldOperatorIdsGenerated() {
@@ -72,6 +74,7 @@ inline std::vector<const char*> SupportedFieldOperatorIdsGenerated() {
       kShellFailureDecisionOperatorId,
       kStructureFailureDecisionOperatorId,
       kVehicleRemainingLifeEstimatorOperatorId,
+      kVehicleHealthRollupOperatorId,
   };
 }
 

@@ -2818,6 +2818,29 @@ json VehicleRemainingLifeField(const json& request) {
                            rul_values, damage.node_ids, model_evidence, extra);
 }
 
+json VehicleHealthRollup(const json& request) {
+  const json upstream = PayloadUpstream(request);
+  const double max_risk = Clamp01(MaxCollectedNumber(upstream, "risk", 0.0));
+  const double remaining_life_s =
+      FindOptionalNumberRecursive(upstream, {"remaining_life_s"}).value_or(0.0);
+  const double health_score = Clamp01(1.0 - max_risk);
+  const bool failed = max_risk >= 1.0 || remaining_life_s <= 0.0;
+  return QoiSnapshot(
+      request, "qoi.health_rollup", "reentry.vehicle_health_rollup.v1",
+      failed, max_risk, "vehicle_health_rollup", 0,
+      json{{"health_score", failed ? 0.0 : health_score},
+           {"remaining_life_s", remaining_life_s},
+           {"max_risk", max_risk},
+           {"shell_risk", MaxCollectedNumber(upstream, "shell_risk", max_risk)},
+           {"structure_risk", MaxCollectedNumber(upstream, "structure_risk", max_risk)}},
+      json{{"warning_risk", 0.5}, {"critical_risk", 0.8}, {"failure_risk", 1.0}},
+      json{{"source", "builtin.rule_based_mvp"},
+           {"role", "vehicle_health_rollup"},
+           {"note", "Terminal QoI rollup; does not feed back into state propagation."},
+           {"runtime_time", RuntimeTimeEvidence(request)},
+           {"input_hash", Digest64(upstream)}});
+}
+
 json BallisticObservation(const json& request) {
   const json upstream = PayloadUpstream(request);
   const double time_s = FindOptionalNumberRecursive(upstream, {"time", "time_s"}).value_or(0.0);
@@ -3643,6 +3666,32 @@ FeFrameReentryVehicleRemainingLifeEstimateV1 RemainingLifeFrame(const json& requ
   return frame;
 }
 
+FeFrameReentryVehicleHealthRollupV1 HealthRollupFrame(const json& request,
+                                                       const json& payload) {
+  FeFrameReentryVehicleHealthRollupV1 frame{};
+  frame.header = TypedFrameHeader("reentry.vehicle_health_rollup.v1",
+                                  "reentry.vehicle_health_rollup.v1",
+                                  request);
+  frame.uncertainty.kind = FE_UNCERTAINTY_SUMMARY;
+  frame.uncertainty.confidence = 0.95;
+  const bool failed = payload.value("failed", false);
+  const double risk = Clamp01(payload.value("risk", 0.0));
+  frame.value.decision = FailureDecisionLiteral(failed);
+  frame.value.first_exceed_time_s = RuntimeOutputTimeS(request);
+  frame.value.first_exceed_location_ref = StringLiteralRef("");
+  frame.value.health_score =
+      FindOptionalNumberRecursive(payload, {"health_score"}).value_or(1.0 - risk);
+  frame.value.risk_level = RiskLevelLiteral(risk);
+  frame.value.remaining_life_s =
+      FindOptionalNumberRecursive(payload, {"remaining_life_s"}).value_or(0.0);
+  frame.value.shell_risk =
+      FindOptionalNumberRecursive(payload, {"shell_risk"}).value_or(risk);
+  frame.value.structure_risk =
+      FindOptionalNumberRecursive(payload, {"structure_risk"}).value_or(risk);
+  frame.value.confidence = 0.95;
+  return frame;
+}
+
 void AddTypedOutputsForLifecycleResult(
     const flightenv::platform::AdapterTypedExecuteRequestV2* typed_request,
     const json& request,
@@ -3773,6 +3822,11 @@ void AddTypedOutputsForLifecycleResult(
                  "FeFrameReentryVehicleRemainingLifeEstimateV1",
                  "qoi.remaining_life",
                  "fe_frame_reentry_vehicle_remaining_life_estimate_v1.binary.v1");
+  add_if_present("qoi.health_rollup", HealthRollupFrame,
+                 "reentry.vehicle_health_rollup.v1",
+                 "FeFrameReentryVehicleHealthRollupV1",
+                 "qoi.health_rollup",
+                 "fe_frame_reentry_vehicle_health_rollup_v1.binary.v1");
 }
 
 flightenv::platform::AdapterAbiStatus ReleaseTypedResult(
@@ -3870,6 +3924,7 @@ json ExecuteOperator(const json& request,
       &StructureFailureDecision,
       &VehicleRemainingLifeEstimate,
       &VehicleRemainingLifeField,
+      &VehicleHealthRollup,
   };
   json result = field_ops::ExecuteFieldOperator(
       field_ops::FieldOperatorExecutionContext(request, typed_inputs, kernel));
