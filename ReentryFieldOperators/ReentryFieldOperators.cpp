@@ -1406,6 +1406,96 @@ json FieldStatistics(const std::vector<double>& values) {
               {"mean", sum / static_cast<double>(values.size())}};
 }
 
+double VectorCorrelation(const std::vector<double>& lhs,
+                         const std::vector<double>& rhs) {
+  const std::size_t count = std::min(lhs.size(), rhs.size());
+  if (count < 2) {
+    return 1.0;
+  }
+  double lhs_sum = 0.0;
+  double rhs_sum = 0.0;
+  for (std::size_t i = 0; i < count; ++i) {
+    lhs_sum += lhs[i];
+    rhs_sum += rhs[i];
+  }
+  const double lhs_mean = lhs_sum / static_cast<double>(count);
+  const double rhs_mean = rhs_sum / static_cast<double>(count);
+  double covariance = 0.0;
+  double lhs_var = 0.0;
+  double rhs_var = 0.0;
+  for (std::size_t i = 0; i < count; ++i) {
+    const double lhs_delta = lhs[i] - lhs_mean;
+    const double rhs_delta = rhs[i] - rhs_mean;
+    covariance += lhs_delta * rhs_delta;
+    lhs_var += lhs_delta * lhs_delta;
+    rhs_var += rhs_delta * rhs_delta;
+  }
+  const double denominator = std::sqrt(lhs_var * rhs_var);
+  return denominator <= 1.0e-12 ? 1.0 : covariance / denominator;
+}
+
+json StabilizeTemperatureReconstruction(const PodModel& model,
+                                        std::vector<double>& coefficients,
+                                        std::vector<double>& values) {
+  if (model.spec.field_name != "temperature" || coefficients.empty() ||
+      model.mean.empty() || values.empty()) {
+    return json{{"applied", false}, {"policy", "none"}};
+  }
+
+  const json before_stats = FieldStatistics(values);
+  const double before_min = before_stats.value("min", 0.0);
+  const double before_correlation = VectorCorrelation(model.mean, values);
+  const bool negative_primary_mode = coefficients.front() < 0.0;
+  const bool below_kelvin_floor = before_min < 273.15;
+  const bool topology_inverted = before_correlation < 0.20;
+  if (!negative_primary_mode && !below_kelvin_floor && !topology_inverted) {
+    return json{{"applied", false},
+                {"policy", "temperature_primary_mode_guard"},
+                {"correlation_to_pod_mean", before_correlation},
+                {"statistics_before", before_stats}};
+  }
+
+  const std::vector<double> original_coefficients = coefficients;
+  std::vector<std::string> reasons;
+  if (negative_primary_mode) {
+    reasons.push_back("negative_primary_temperature_pod_coefficient");
+    coefficients.front() = 0.0;
+  }
+  if (below_kelvin_floor) {
+    reasons.push_back("temperature_below_kelvin_floor");
+  }
+  if (topology_inverted) {
+    reasons.push_back("temperature_topology_inverted_against_pod_mean");
+  }
+
+  values = ReconstructScalarField(model, coefficients);
+  for (double& value : values) {
+    if (!std::isfinite(value) || value < 273.15) {
+      value = 273.15;
+    }
+  }
+  if (VectorCorrelation(model.mean, values) < 0.20) {
+    reasons.push_back("fallback_to_pod_temperature_mean_topology");
+    std::fill(coefficients.begin(), coefficients.end(), 0.0);
+    values = model.mean;
+    for (double& value : values) {
+      if (!std::isfinite(value) || value < 273.15) {
+        value = 273.15;
+      }
+    }
+  }
+
+  return json{{"applied", true},
+              {"policy", "temperature_primary_mode_guard"},
+              {"reasons", reasons},
+              {"original_coefficients", original_coefficients},
+              {"adjusted_coefficients", coefficients},
+              {"correlation_to_pod_mean_before", before_correlation},
+              {"correlation_to_pod_mean_after", VectorCorrelation(model.mean, values)},
+              {"statistics_before", before_stats},
+              {"statistics_after", FieldStatistics(values)}};
+}
+
 json PayloadUpstream(const json& request) {
   if (!request.contains("payload") || !request.at("payload").is_object()) {
     return json::object();
@@ -1783,7 +1873,9 @@ json ReconstructField(const json& request,
     source_model_evidence = predicted.evidence;
   }
   coefficients = NormalizeCoefficients(std::move(coefficients), model);
-  const std::vector<double> values = ReconstructScalarField(model, coefficients);
+  std::vector<double> values = ReconstructScalarField(model, coefficients);
+  const json stabilization_evidence =
+      StabilizeTemperatureReconstruction(model, coefficients, values);
   const std::vector<double> preview = PreviewValues(values);
   const json statistics = FieldStatistics(values);
   const std::string unit = UnitForField(field_name);
@@ -1812,7 +1904,8 @@ json ReconstructField(const json& request,
                 : (input_coefficient_count == coefficients.size()
                        ? "none"
                        : (input_coefficient_count > coefficients.size() ? "truncate" : "pad_zero"))},
-           {"source_model", source_model_evidence}};
+           {"source_model", source_model_evidence},
+           {"stabilization", stabilization_evidence}};
   const json artifact = {
       {"schema_version", "reentry.field_artifact.full.v1"},
       {"field_name", field_name},
